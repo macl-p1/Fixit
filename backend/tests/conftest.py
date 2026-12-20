@@ -8,7 +8,10 @@ from tests.factories import PASSWORD, UserFactory
 
 @pytest.fixture(autouse=True)
 def _clear_cache() -> None:
+    from apps.agent_service.runner import reset_memory_checkpoints
+
     cache.clear()  # throttle counters live in the cache
+    reset_memory_checkpoints()  # IDs are reused between tests; checkpoints must not be
 
 
 @pytest.fixture

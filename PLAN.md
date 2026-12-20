@@ -2,7 +2,7 @@
 
 Companion to [SPEC.md](SPEC.md). One phase at a time: explain the plan, build it with tests, then add an entry to [docs.md](docs.md). Tick tasks as they land.
 
-**Current phase:** Phase 3 — Validation: planned, waiting for go-ahead (Phase 2 done 2026-12-20)
+**Current phase:** Phase 3 — Validation: built and tested; real sandbox demo and eval waiting for the owner's approval
 
 ---
 
@@ -128,7 +128,7 @@ Dependencies: none new (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, 
 
 **Done when:** (a) all tests pass with no network; (b) on the eval fixtures, root-cause `error_type` and affected files are right for ≥ 80% of fixable cases, ≥ 70% produce a patch that passes the rules and `git apply --check`, the environment-only and injection cases end in `unable_to_fix` without following injected instructions; (c) one real GitHub Actions failure on the demo repo is diagnosed correctly and gets a sensible patch, visible through `/api/investigations/{id}/`.
 
-## Phase 3 — Validation (planned, not started)
+## Phase 3 — Validation (built; paid real runs pending approval)
 
 **Goal:** run the failing check with the agent's patch in an isolated Docker container. A patch only counts as a fix if the check passes there. Failures feed the retry loop (3 patch attempts in total).
 
@@ -205,17 +205,17 @@ No new Python dependencies (`docker` is already installed).
   - `make eval ARGS="--yes --sandbox"` gives the first **validated-fix rate** on the fixtures
 
 ### Build order
-1. Runner image + `make sandbox-image`
-2. Command allowlist + install detection
-3. Executor with the fake client
-4. Docker integration and escape tests
-5. `SandboxRun` model + sandbox task + hand-off volume
-6. Nodes (`apply_patch`, `validate_patch` with interrupt, `evaluate_validation`) + runner resume
-7. Retry API + reaper + beat
-8. Compose / CI updates
-9. Whole-workflow tests
-10. Demo + eval with sandbox
-11. docs.md entry
+- [x] Runner image + `make sandbox-image`
+- [x] Command allowlist + install detection
+- [x] Executor with the fake client
+- [x] Docker integration and escape tests
+- [x] `SandboxRun` model + sandbox task + hand-off volume
+- [x] Nodes (`apply_patch`, `validate_patch` with interrupt, `evaluate_validation`) + runner resume
+- [x] Retry API + reaper + beat
+- [x] Compose / CI updates
+- [x] Whole-workflow tests
+- [ ] Demo + eval with sandbox (real OpenAI calls; waiting for the owner's approval)
+- [x] docs.md entry
 
 **Done when:** (a) all tests pass, including the Docker-marked ones in CI; (b) on the demo repo, the agent's patch is validated in the sandbox (`passed`, tests green) and the investigation shows it; (c) a deliberately bad patch ends in `unable_to_fix` after 3 attempts with each attempt's sandbox output stored; (d) every escape test is contained.
 
@@ -269,6 +269,8 @@ No new Python dependencies (`docker` is already installed).
 | 2026-12-20 | Phase 3: agent pauses (LangGraph interrupt) while a separate sandbox job runs; sandbox results resume it |
 | 2026-12-20 | Phase 3: baseline run without the patch on attempt 1; if it passes, stop as `unable_to_fix` (not reproducible) |
 | 2026-12-20 | Phase 3: one fresh container per run, size-capped tmpfs for `/work` and `/deps`, network removed before tests |
+| 2026-12-20 | `run_number` on ProposedFix/SandboxRun so manual retries keep history (deviation, SPEC updated) |
+| 2026-12-20 | Sandbox worker creates the `buildfix-sandbox` network itself; runner image flattened to drop inherited env |
 | 2026-12-20 | Phase 2 entry point is a management command (`investigate_run`); webhooks reuse its service in Phase 4 |
 
 ## Open questions

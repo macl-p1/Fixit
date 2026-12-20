@@ -50,19 +50,55 @@ services:
   worker:
     <<: *backend
     command: celery -A config worker -Q agent -l info --concurrency 2
-
-  # The only service with the Docker socket (SPEC §3.1). In production this runs
-  # on a dedicated host before public repos are allowed; never give the socket to api or worker.
-  sandbox-worker:
-    <<: *backend
-    command: celery -A config worker -Q sandbox -l info --concurrency 1
-    user: root                 # dev only: needs access to the host Docker socket
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.dev
+      DATABASE_URL: postgres://buildfix:buildfix@postgres:5432/buildfix
+      REDIS_URL: redis://redis:6379/0
+      SHARED_WORKSPACE_DIR: /workspaces
     volumes:
       - ../backend:/app
       - /app/.venv
+      - workspaces:/workspaces   # hands patched workspaces to the sandbox worker
+
+  beat:
+    <<: *backend
+    command: celery -A config beat -l info --schedule /tmp/celerybeat-schedule
+
+  # The only service with the Docker socket (SPEC §3.6). The socket is root-equivalent access
+  # to the host, so this service gets NO credentials: no .env file, only the settings below
+  # (no OpenAI key, no GitHub App key). It runs as uid 10001 with just the socket's group.
+  # Until the sandbox has a dedicated hardened host (Phase 7), run only trusted repositories.
+  sandbox-worker:
+    <<: *backend
+    command: celery -A config worker -Q sandbox -l info --concurrency 1
+    env_file: []
+    user: "10001:10001"
+    group_add:
+      - "${DOCKER_GID:-999}"
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.dev
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DATABASE_URL: postgres://buildfix:buildfix@postgres:5432/buildfix
+      REDIS_URL: redis://redis:6379/0
+      SHARED_WORKSPACE_DIR: /workspaces
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-buildfix-sandbox:py3.12}
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runc}
+      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-buildfix-sandbox}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
+      SANDBOX_MEMORY: ${SANDBOX_MEMORY:-2g}
+      SANDBOX_PIDS: ${SANDBOX_PIDS:-256}
+      SANDBOX_WORK_SIZE: ${SANDBOX_WORK_SIZE:-1g}
+      SANDBOX_DEPS_SIZE: ${SANDBOX_DEPS_SIZE:-2g}
+      SANDBOX_INSTALL_TIMEOUT: ${SANDBOX_INSTALL_TIMEOUT:-240}
+      SANDBOX_TEST_TIMEOUT: ${SANDBOX_TEST_TIMEOUT:-180}
+    volumes:
+      - ../backend:/app
+      - /app/.venv
+      - workspaces:/workspaces
       - /var/run/docker.sock:/var/run/docker.sock
 
   # frontend: added in Phase 5.
 
 volumes:
   pgdata:
+  workspaces:

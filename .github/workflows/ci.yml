@@ -37,4 +37,20 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy .
       - run: uv run python manage.py makemigrations --check --dry-run --settings=config.settings.test
-      - run: uv run pytest
+      - run: uv run pytest -m "not docker"
+
+  sandbox:
+    # Real Docker containment tests (SPEC §3.6): build the runner image, then run the
+    # escape / limit tests against it.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: docker build -t buildfix-sandbox:py3.12 ../sandbox-images/python3.12
+      - run: uv run pytest -m docker -v

@@ -77,7 +77,7 @@ Steps: apply the patch → install permitted dependencies → run the failing ch
 
 On the first attempt the same check also runs **without** the patch (baseline). If the baseline already passes, the failure isn't reproducible in the sandbox, and the investigation ends as `unable_to_fix` rather than "fixing" an environment problem.
 
-Implementation (Phase 3): one fresh container per run, created with the Docker SDK by the sandbox worker. The patched workspace arrives as a tarball on a volume shared with the agent worker and is copied into a size-capped tmpfs (`/work`). Dependencies go into a venv on another size-capped tmpfs (`/deps`) while the container is on the sandbox network; the network is then disconnected before the check runs. Each phase runs under `timeout`, with an outer watchdog.
+Implementation (Phase 3): one fresh container per run, created with the Docker SDK by the sandbox worker. The patched workspace arrives as a tarball on a volume shared with the agent worker and is copied into a size-capped tmpfs (`/work`). Dependencies go into a venv on another size-capped tmpfs (`/deps`) while the container is on the sandbox network; the network is then disconnected before the check runs. Each phase runs under `timeout`, with an outer watchdog. The sandbox worker creates the `buildfix-sandbox` bridge network on the host daemon if it's missing (Compose doesn't manage it, because the daemon, not Compose, creates sandbox containers). The runner image is flattened so containers inherit no environment variables from the base image.
 
 Requirements:
 - Runs in throwaway Docker containers, separate from the Django app. Only the sandbox worker talks to Docker.
@@ -159,7 +159,7 @@ backend/apps/
 | Repository | organization, installation, github_repository_id, name, full_name, default_branch, is_active | github_repository_id unique |
 | Investigation | repository, workflow_run_id, run_attempt, workflow_name, branch, commit_sha, failure_logs, status, status_reason, error_type, root_cause, affected_files, explanation, confidence, retry_count, run_number (Phase 3: bumped on manual retry), created_at, started_at, completed_at | unique (repository, workflow_run_id): no duplicate investigations per run; indexes on status, created_at |
 | StatusChange | investigation, from_status, to_status, reason, created_at | every transition persisted |
-| ProposedFix | investigation, attempt_number, patch (unified diff, normalized hunk counts), explanation, files_changed, validation_status, validation_output, exit_code, created_at | unique (investigation, attempt_number) |
+| ProposedFix | investigation, run_number, attempt_number, patch (unified diff, normalized hunk counts), explanation, files_changed, validation_status, validation_output, exit_code, created_at | unique (investigation, run_number, attempt_number), so a manual retry keeps earlier attempts |
 | SandboxRun (Phase 3) | investigation, proposed_fix (null for baseline), attempt_number, kind (baseline/patched), command, install_command, phase reached, exit_code, timed_out, output_tail (redacted), junit summary, image, duration_ms, created_at, finished_at | unique (investigation, attempt_number, kind) |
 | PullRequest | investigation, proposed_fix, number, url, branch_name, base_branch, status, created_at | one per investigation |
 | AgentExecution | investigation, node_name, attempt_number, status, input_summary, output_summary, error, token_usage, started_at, finished_at, duration_ms | — |

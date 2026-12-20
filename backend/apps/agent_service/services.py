@@ -113,6 +113,27 @@ def execute_investigation(investigation_id: int) -> dict[str, Any]:
     except ImproperlyConfigured as exc:
         mark_failed(investigation_id, f"Agent is not configured: {exc}")
         return {"status": S.FAILED}
-    result = run_agent(investigation_id, deps=deps)
+    # If the graph paused for the sandbox but the sandbox already finished (its wake-up can
+    # arrive while this task still holds the lock and gets dropped), resume right away.
+    for _ in range(3):
+        result = run_agent(investigation_id, deps=deps)
+        if "__interrupt__" not in result or not _sandbox_done(investigation_id):
+            break
     status = Investigation.objects.values_list("status", flat=True).get(pk=investigation_id)
-    return {"status": status, "skipped": bool(result.get("skipped"))}
+    return {
+        "status": status,
+        "skipped": bool(result.get("skipped")),
+        "waiting": "__interrupt__" in result,
+    }
+
+
+def _sandbox_done(investigation_id: int) -> bool:
+    from apps.sandbox_service.models import RunStatus, SandboxRun
+
+    inv = Investigation.objects.get(pk=investigation_id)
+    runs = SandboxRun.objects.filter(
+        investigation=inv, run_number=inv.run_number, attempt_number=inv.retry_count + 1
+    )
+    return (
+        runs.exists() and not runs.filter(status__in=[RunStatus.QUEUED, RunStatus.RUNNING]).exists()
+    )

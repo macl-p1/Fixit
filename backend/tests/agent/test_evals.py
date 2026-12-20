@@ -111,3 +111,54 @@ def test_eval_command_needs_confirmation() -> None:
     out = StringIO()
     call_command("eval_agent", stdout=out)
     assert "Re-run with --yes" in out.getvalue()
+
+
+def test_eval_command_sandbox_flag_needs_confirmation() -> None:
+    out = StringIO()
+    call_command("eval_agent", "--sandbox", stdout=out)
+    assert "sandbox" in out.getvalue() and "Re-run with --yes" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_harness_with_inline_sandbox_scores_validated_fixes(
+    tmp_path: Path, settings: object
+) -> None:
+    from apps.sandbox_service.executor import SandboxResult
+
+    class Exec:
+        def run(self, job):  # type: ignore[no-untyped-def]
+            ok = not job.label.endswith("baseline")
+            return SandboxResult(phase="test", install_ok=True, exit_code=0 if ok else 1, output="")
+
+    case_dir = fixtures_dir() / "name_error"
+    llm = FakeLLMClient(
+        [
+            ErrorAnalysis(
+                summary="NameError",
+                error_type="NameError",
+                error_messages=[],
+                suspected_files=["src/greet/core.py"],
+                failing_tests=[],
+                is_code_problem=True,
+            ),
+            ContextReport(relevant_files=[], notes="typo"),
+            RootCause(
+                error_type="NameError",
+                root_cause="typo",
+                affected_files=["src/greet/core.py"],
+                explanation="x",
+                confidence=0.95,
+                evidence=[],
+                fix_strategy="fix typo",
+            ),
+            PatchProposal(
+                patch=(case_dir / "reference.patch").read_text(),
+                explanation="fix",
+                files_changed=["src/greet/core.py"],
+            ),
+        ]
+    )
+    settings.AGENT_WORKSPACE_DIR = str(tmp_path)  # type: ignore[attr-defined]
+    settings.SHARED_WORKSPACE_DIR = str(tmp_path / "shared")  # type: ignore[attr-defined]
+    result = run_case("name_error", llm, executor=Exec())
+    assert result.validated is True and result.outcome_ok is True

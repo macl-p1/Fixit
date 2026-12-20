@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from apps.pull_requests.serializers import PullRequestRefSerializer
 from apps.repositories.serializers import RepositoryRefSerializer
+from apps.sandbox_service.serializers import SandboxRunSerializer
 
 from .models import AgentExecution, Investigation, ProposedFix, StatusChange
 
@@ -55,6 +56,7 @@ class InvestigationDetailSerializer(InvestigationListSerializer):
     run_url = serializers.SerializerMethodField()
     status_history = StatusChangeSerializer(source="status_changes", many=True, read_only=True)
     fixes = ProposedFixSerializer(many=True, read_only=True)
+    sandbox_runs = SandboxRunSerializer(many=True, read_only=True)
 
     class Meta(InvestigationListSerializer.Meta):
         fields = (
@@ -68,6 +70,7 @@ class InvestigationDetailSerializer(InvestigationListSerializer):
             "started_at",
             "status_history",
             "fixes",
+            "sandbox_runs",
         )
 
     def get_run_url(self, obj: Investigation) -> str:
@@ -97,7 +100,8 @@ class AgentExecutionSerializer(serializers.ModelSerializer[AgentExecution]):
 
 class InvestigationLogsSerializer(serializers.ModelSerializer[Investigation]):
     executions = AgentExecutionSerializer(many=True, read_only=True)
+    sandbox_runs = SandboxRunSerializer(many=True, read_only=True)
 
     class Meta:
         model = Investigation
-        fields = ("id", "failure_logs", "executions")
+        fields = ("id", "failure_logs", "executions", "sandbox_runs")

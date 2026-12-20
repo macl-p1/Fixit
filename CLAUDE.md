@@ -46,7 +46,8 @@ make lint          # ruff check + format check + mypy --strict
 make fmt           # ruff format + ruff check --fix
 make openapi       # regenerate backend/openapi.yaml
 make sandbox-image # build buildfix-sandbox:py3.12 (Phase 3)
-make eval          # agent vs evals/fixtures: dry run; ARGS="--yes" = REAL OpenAI calls (ask first)
+make test-docker   # build the image, run the Docker containment tests (-m docker)
+make eval          # agent vs evals/fixtures: dry run; ARGS="--yes [--sandbox]" = REAL OpenAI calls (ask first)
 make investigate REPO=owner/name RUN=<run-id> ORG=<org-id>   # real failed run (needs App + key)
 ```
 

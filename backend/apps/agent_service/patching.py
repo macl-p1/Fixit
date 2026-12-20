@@ -162,8 +162,7 @@ def _fail(result: PatchCheck, reason: str) -> PatchCheck:
     return result
 
 
-def git_apply_check(workspace: Workspace, patch: str) -> PatchCheck:
-    """Dry-run the patch against the workspace. Never modifies files."""
+def _git_apply(root: Path, patch: str, *args: str) -> PatchCheck:
     git = shutil.which("git")
     if git is None:
         return PatchCheck(False, "git is not installed on this worker")
@@ -179,8 +178,8 @@ def git_apply_check(workspace: Workspace, patch: str) -> PatchCheck:
         }
         try:
             proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-                [git, "apply", "--check", "--recount", "--whitespace=nowarn", str(patch_file)],
-                cwd=workspace.root,
+                [git, "apply", *args, "--whitespace=nowarn", str(patch_file)],
+                cwd=root,
                 env=env,
                 capture_output=True,
                 text=True,
@@ -188,11 +187,21 @@ def git_apply_check(workspace: Workspace, patch: str) -> PatchCheck:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return PatchCheck(False, "git apply --check timed out")
+            return PatchCheck(False, "git apply timed out")
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip().replace(scratch, "")[:2000]
         return PatchCheck(False, f"patch does not apply: {detail}")
     return PatchCheck(True)
+
+
+def git_apply_check(workspace: Workspace, patch: str) -> PatchCheck:
+    """Dry-run the patch against the workspace. Never modifies files."""
+    return _git_apply(workspace.root, patch, "--check", "--recount")
+
+
+def git_apply(root: Path, patch: str) -> PatchCheck:
+    """Really apply a (normalized) patch to a copy of the workspace, with plain ``git apply``."""
+    return _git_apply(root, patch)
 
 
 def check_patch(

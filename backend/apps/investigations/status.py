@@ -78,3 +78,44 @@ def transition(investigation: Investigation, new_status: S, *, reason: str = "")
     )
     for name, value in fields.items():
         setattr(investigation, name, value)
+
+
+def set_reason(investigation: Investigation, reason: str) -> None:
+    """Update the explanation without changing the status (e.g. 'Validated: ...')."""
+    Investigation.objects.filter(pk=investigation.pk).update(status_reason=reason[:500])
+    investigation.status_reason = reason[:500]
+
+
+RETRYABLE: frozenset[S] = frozenset({S.FAILED, S.UNABLE_TO_FIX})
+
+
+@transaction.atomic
+def reset_for_retry(investigation: Investigation, *, reason: str = "Manual retry") -> None:
+    """The only way out of a final status (SPEC §7): failed/unable_to_fix → pending.
+
+    Starts a new ``run_number`` (a fresh LangGraph thread and attempt numbering) and keeps
+    every earlier fix, sandbox run and status change.
+    """
+    src = S(investigation.status)
+    if src not in RETRYABLE:
+        raise InvalidTransition(
+            f"only failed or unable_to_fix investigations can be retried, not {src}"
+        )
+    fields: dict[str, object] = {
+        "status": S.PENDING,
+        "status_reason": reason[:500],
+        "retry_count": 0,
+        "run_number": investigation.run_number + 1,
+        "started_at": None,
+        "completed_at": None,
+    }
+    updated = Investigation.objects.filter(
+        pk=investigation.pk, status=src, run_number=investigation.run_number
+    ).update(**fields)
+    if updated != 1:
+        raise StaleStatus(f"investigation {investigation.pk} is no longer {src}")
+    StatusChange.objects.create(
+        investigation=investigation, from_status=src, to_status=S.PENDING, reason=reason[:500]
+    )
+    for name, value in fields.items():
+        setattr(investigation, name, value)

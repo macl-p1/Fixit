@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "apps.investigations",
     "apps.pull_requests",
     "apps.agent_service",
+    "apps.sandbox_service",
 ]
 
 MIDDLEWARE = [
@@ -105,7 +106,10 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
-    "DEFAULT_THROTTLE_RATES": {"auth": env("AUTH_THROTTLE_RATE", default="10/min")},
+    "DEFAULT_THROTTLE_RATES": {
+        "auth": env("AUTH_THROTTLE_RATE", default="10/min"),
+        "retry": env("RETRY_THROTTLE_RATE", default="20/hour"),
+    },
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.IdCursorPagination",
     "PAGE_SIZE": 25,
 }
@@ -156,6 +160,20 @@ AGENT_MAX_TARBALL_BYTES = env.int("AGENT_MAX_TARBALL_BYTES", default=100 * 1024 
 AGENT_TIMEOUT_SECONDS = env.int("AGENT_TIMEOUT_SECONDS", default=600)
 AGENT_CHECKPOINTER = env("AGENT_CHECKPOINTER", default="postgres")  # "postgres" or "memory"
 AGENT_WORKSPACE_DIR = env("AGENT_WORKSPACE_DIR", default="") or None
+
+# Sandbox (SPEC §3.6, PLAN Phase 3). Only the sandbox worker uses these to talk to Docker.
+SANDBOX_IMAGE = env("SANDBOX_IMAGE", default="buildfix-sandbox:py3.12")
+SANDBOX_RUNTIME = env("SANDBOX_RUNTIME", default="runc")
+SANDBOX_NETWORK = env("SANDBOX_NETWORK", default="buildfix-sandbox")
+SANDBOX_CPUS = env.float("SANDBOX_CPUS", default=2.0)
+SANDBOX_MEMORY = env("SANDBOX_MEMORY", default="2g")
+SANDBOX_PIDS = env.int("SANDBOX_PIDS", default=256)
+SANDBOX_WORK_SIZE = env("SANDBOX_WORK_SIZE", default="1g")
+SANDBOX_DEPS_SIZE = env("SANDBOX_DEPS_SIZE", default="2g")
+SANDBOX_INSTALL_TIMEOUT = env.int("SANDBOX_INSTALL_TIMEOUT", default=240)
+SANDBOX_TEST_TIMEOUT = env.int("SANDBOX_TEST_TIMEOUT", default=180)
+SHARED_WORKSPACE_DIR = env("SHARED_WORKSPACE_DIR", default="/tmp/buildfix-workspaces")  # noqa: S108
+STUCK_INVESTIGATION_MINUTES = env.int("STUCK_INVESTIGATION_MINUTES", default=30)
 
 # GitHub App (SPEC §3.2). Private key: inline PEM or a file path.
 GITHUB_APP_ID = env("GITHUB_APP_ID", default="")

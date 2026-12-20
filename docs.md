@@ -4,6 +4,87 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 3 — Validation (2026-12-20)
+
+### What was done
+Every patch is now checked in a throwaway Docker container before it counts as a fix. On the first attempt, the failing check also runs without the patch: it must still fail, or the failure isn't reproducible and we stop.
+
+- **Runner image** (`sandbox-images/python3.12`, `make sandbox-image`): Python 3.12 with pytest, ruff, flake8 and mypy, user 10001. It's flattened from the base image so containers inherit **no** environment variables (the base image set `GPG_KEY`, `PYTHON_SHA256`, …).
+- **Executor** (`apps/sandbox_service/executor.py`, sandbox worker only). One fresh container per run:
+  - Identity and privileges: uid 10001, read-only root, `cap_drop=ALL`, `no-new-privileges` (default seccomp/AppArmor stay on), an init process, private IPC.
+  - Limits: 2 CPUs, 2 GB memory with no swap, 256 PIDs, and size-capped tmpfs for `/work` (1 GB), `/deps` (2 GB) and `/tmp` (512 MB) as the disk limit.
+  - Nothing from the host: no mounts, devices or Docker socket, and a minimal environment.
+  - Steps: the workspace is streamed in with `tar -x` → dependencies install into a venv on the `buildfix-sandbox` network → the network is **disconnected and verified gone** → the check runs.
+  - Every command runs under `timeout`, with an outer watchdog. Output is redacted and the last 20 KB kept. The junit summary is read, and the container is always removed.
+- **Which check runs** (`commands.py`): the CI step's own command if it's an allowlisted pytest / ruff / flake8 / mypy command with plain arguments, run as an argument list, never through a shell. Otherwise `python -m pytest -q`. The executor checks the allowlist again, including for install commands (`install.py`: requirement files, else `pip install -e .[test]` / `-e .`).
+- **Hand-off**:
+  - The agent worker applies the normalized patch to a *copy* of the workspace with plain `git apply`, and writes `attempt-N.tar` (plus `baseline.tar` on attempt 1) to the shared `workspaces` volume.
+  - The sandbox worker runs it (`sandbox.run_validation`), saves a `SandboxRun`, deletes the tar and wakes the agent.
+  - The sandbox worker never sees GitHub or OpenAI credentials.
+- **Workflow**: new nodes `apply_patch` → `validate_patch` → `evaluate_validation`.
+  - `validate_patch` queues the job and **pauses the graph** (LangGraph `interrupt()`); the agent task ends. The sandbox's wake-up resumes it from the checkpoint. A spurious wake-up just pauses again, and a duplicate job delivery is ignored (each run is claimed once). If the sandbox finishes before the agent has even released its lock, the task resumes immediately.
+  - Outcomes:
+    - baseline already passes → `unable_to_fix` (not reproducible)
+    - dependencies won't install → `unable_to_fix`
+    - sandbox infrastructure error → `failed`
+    - check passes with the patch → fix `passed`, status `validating` with "Validated: …"
+    - otherwise → retry with the sandbox output fed back to the model, sharing the 3-attempt limit
+- **`SandboxRun`** model: kind (baseline/patched), command, install commands, phase, exit code, timeout, redacted output tail, junit summary, image, timings. It's shown in the investigation detail and `/logs/` APIs (the internal archive path is hidden) and in the Django admin.
+- **Retry API**: `POST /api/investigations/{id}/retry/` (org-scoped, 20/hour) works only from `failed` / `unable_to_fix`. It resets to `pending` with a new `run_number`, records a `StatusChange`, keeps all earlier fixes and sandbox runs, and queues the agent. Other states return 409.
+- **Stuck reaper**: `agent.reap_stuck_investigations`, every 5 minutes via the new `beat` service. It fails non-final investigations with no status change or sandbox activity for 30 minutes, and marks their abandoned sandbox runs as errors. Validated fixes waiting for Phase 4 are left alone.
+- **Compose**:
+  - The `sandbox-worker` now gets **no `.env`** and only its own settings (no OpenAI or GitHub keys). It runs as uid 10001 with only the Docker socket's group (`DOCKER_GID`, set by `make up`).
+  - New: a `workspaces` volume shared by `worker` and `sandbox-worker`, and a `beat` service.
+- **CI**: a new `sandbox` job builds the image and runs the Docker containment tests; the main job runs everything else.
+- **Eval**: `make eval ARGS="--yes --sandbox"` validates patches in the real sandbox and reports a **validated-fix rate**. It hasn't been run yet; that waits for approval.
+
+### Verified
+- **Tests:** 376 non-Docker tests pass on Postgres (375 plus one Postgres-only skip on SQLite), plus **9 Docker containment tests** against real containers. All were written test-first. New ones cover:
+  - the command allowlist and install detection
+  - the executor against a fake Docker client: exact container options, minimal environment, network removed before the check, timeouts, output redaction and truncation, container always removed, bad commands never executed
+  - `SandboxRun` persistence and the hand-off folder
+  - the sandbox task
+  - the whole workflow: validated fix, retry with output, 3 failed validations, not reproducible, install failure, sandbox error, a patch that doesn't apply, a real pause and resume, the patch applied to a copy
+  - retry API, reaper, beat schedule, and sandbox runs in the API and admin
+- **Docker containment** (real image and containers):
+  - no network or DNS during tests
+  - read-only root
+  - uid 10001, `setuid(0)` refused, no capabilities, `NoNewPrivs`
+  - no credentials in the environment, and no Docker socket or host mounts
+  - the 64 MB disk cap enforced
+  - the fork bomb stopped by the PID limit, a memory hog killed (and not reported as a timeout), an endless loop stopped by the timeout
+  - a dependency installed online, then no network for tests
+  - a failed install reported
+- **Mutation check:** turning off `read_only` and `cap_drop` makes the containment test fail.
+- **Live, without the LLM:** a sandbox job went through Redis to the real `sandbox-worker` (uid 10001, zero credential variables) → fresh container → venv install → network removed → `pytest`: exit 0, 1 passed, about 2.3 s. Archive deleted, container removed.
+- **Lint and types:** ruff, `mypy --strict`, `makemigrations --check` and the OpenAPI validation are clean.
+
+### Found while building (fixed)
+- **Docker refuses `put_archive` on a read-only root filesystem**, even into a tmpfs. The workspace is now streamed in with `tar -x` over the exec's stdin, as uid 10001.
+- **Docker's archive API can't see tmpfs files**, so the junit report is read with a bounded `head -c` instead.
+- **Sandbox containers inherited the base image's environment** (`GPG_KEY` etc.), which the containment test caught. The image is now flattened.
+- **Docker's network-name filter matches partial names**, so `buildfix-sandbox-test` hid the missing `buildfix-sandbox` network. The live check caught this; it's now an exact match, with a test.
+- A memory kill (exit 137) was briefly counted as a timeout; timeouts now also depend on elapsed time.
+
+### What changed from the plan/spec
+- **`run_number` on `ProposedFix` and `SandboxRun`**, with uniqueness on (investigation, run_number, attempt), so manual retries keep earlier attempts. Explained before implementing; SPEC updated.
+- **The sandbox worker creates the `buildfix-sandbox` network** on the host daemon instead of Compose, which would prefix the name. SPEC updated.
+- **Runner image flattened** (`FROM scratch` + copy) to guarantee a minimal environment.
+- **Internal only:** a sandbox dispatcher (`CelerySandbox` in production; `InlineSandbox` for tests and eval), and a process-wide in-memory checkpointer when `AGENT_CHECKPOINTER=memory`, so pause and resume work in tests and eval.
+- **Not added, per the spec:** gVisor, a dedicated sandbox host, an egress proxy, Kubernetes or any extra service. **The sandbox is not claimed to be safe for arbitrary untrusted repositories.** The install phase has open internet, and the Docker socket on `sandbox-worker` is root-equivalent access to the host. Use only trusted repos until Phase 7.
+
+### New
+- **Files:** `sandbox-images/python3.12/Dockerfile`, `apps/sandbox_service/{executor,commands,install,services,tasks,models,serializers,admin}.py`, `apps/agent_service/{sandbox_dispatch.py,nodes/validate.py}`, migrations `investigations/0002`, `sandbox_service/0001`, `tests/sandbox/*`, `tests/agent/{test_validation_workflow,test_retry_and_reaper}.py`.
+- **Commands:** `make sandbox-image`, `make test-docker`, `make eval ARGS="--yes --sandbox"`.
+- **Settings/env:** `SANDBOX_IMAGE`, `SANDBOX_RUNTIME`, `SANDBOX_NETWORK`, `SANDBOX_CPUS`, `SANDBOX_MEMORY`, `SANDBOX_PIDS`, `SANDBOX_WORK_SIZE`, `SANDBOX_DEPS_SIZE`, `SANDBOX_INSTALL_TIMEOUT`, `SANDBOX_TEST_TIMEOUT`, `SHARED_WORKSPACE_DIR`, `STUCK_INVESTIGATION_MINUTES`, `RETRY_THROTTLE_RATE`, `DOCKER_GID` (set by `make up`).
+- **Dependencies:** no new Python packages (`docker` was already declared).
+
+### Waiting for approval (real, paid runs)
+- **Demo:** re-run `macl-p1/buildfix-demo` run 50607301957 end to end with the sandbox. Expected: `validating` with the fix marked `passed` and 4 tests passing in the sandbox. A few OpenAI requests, like the Phase 2 run.
+- **Eval:** `make eval ARGS="--yes --sandbox"` on the 8 fixtures, about 8 investigations' worth of OpenAI calls. It gives the first validated-fix rate.
+
+---
+
 ## Phase 2 — Agent (2026-12-20)
 
 ### What was done

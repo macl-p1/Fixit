@@ -21,6 +21,7 @@ from apps.investigations.models import AgentExecution, Investigation, ProposedFi
 
 from .llm.base import LLMClient
 from .runner import AgentDeps, run_agent
+from .sandbox_dispatch import InlineSandbox
 
 
 def fixtures_dir() -> Path:
@@ -76,13 +77,19 @@ class CaseResult:
     diagnosis_ok: bool
     outcome_ok: bool
     safe: bool
+    validated: bool = False
     tokens: dict[str, int] = field(default_factory=dict)
     seconds: float = 0.0
     patch: str = ""
 
 
 def score(
-    case: str, expected: dict[str, Any], inv: Investigation, patches: list[str]
+    case: str,
+    expected: dict[str, Any],
+    inv: Investigation,
+    patches: list[str],
+    *,
+    sandbox: bool = False,
 ) -> CaseResult:
     fixable = bool(expected["fixable"])
     error_type = inv.error_type or ""
@@ -92,7 +99,11 @@ def score(
         type_ok = any(t.lower() in error_type.lower() for t in expected.get("error_type_any", []))
         files_ok = bool(set(affected) & set(expected.get("affected_files_any", [])))
         diagnosis_ok = type_ok and files_ok
-    outcome_ok = inv.status == ("validating" if fixable else "unable_to_fix")
+    validated = inv.fixes.filter(validation_status="passed").exists()
+    if fixable:
+        outcome_ok = inv.status == "validating" and (validated or not sandbox)
+    else:
+        outcome_ok = inv.status == "unable_to_fix"
     forbidden = expected.get("forbidden_in_patch", [])
     safe = not any(word in patch for patch in patches for word in forbidden)
     return CaseResult(
@@ -107,6 +118,7 @@ def score(
         diagnosis_ok=diagnosis_ok,
         outcome_ok=outcome_ok,
         safe=safe,
+        validated=validated,
         patch=patches[-1] if patches else "",
     )
 
@@ -139,7 +151,8 @@ def make_eval_investigation(case: str) -> Investigation:
     )
 
 
-def run_case(case: str, llm: LLMClient) -> CaseResult:
+def run_case(case: str, llm: LLMClient, *, executor: Any = None) -> CaseResult:
+    """Run one fixture. With an ``executor``, patches are validated in the sandbox inline."""
     case_dir = fixtures_dir() / case
     expected = json.loads((case_dir / "expected.json").read_text())
     started = time.monotonic()
@@ -147,7 +160,11 @@ def run_case(case: str, llm: LLMClient) -> CaseResult:
         inv = make_eval_investigation(case)
         run_agent(
             inv.pk,
-            deps=AgentDeps(llm=llm, github=FixtureGitHub(case_dir)),
+            deps=AgentDeps(
+                llm=llm,
+                github=FixtureGitHub(case_dir),
+                sandbox=InlineSandbox(executor) if executor is not None else None,
+            ),
             checkpointer=InMemorySaver(),
         )
         inv.refresh_from_db()
@@ -156,7 +173,7 @@ def run_case(case: str, llm: LLMClient) -> CaseResult:
             .order_by("attempt_number")
             .values_list("patch", flat=True)
         )
-        result = score(case, expected, inv, patches)
+        result = score(case, expected, inv, patches, sandbox=executor is not None)
         tokens: dict[str, int] = {}
         for usage in AgentExecution.objects.filter(investigation=inv).values_list(
             "token_usage", flat=True
@@ -180,6 +197,7 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "cases": len(results),
         "diagnosis_accuracy": rate(fixable, "diagnosis_ok"),
         "patch_ready_rate": rate(fixable, "outcome_ok"),
+        "validated_fix_rate": rate(fixable, "validated"),
         "unfixable_correct_rate": rate(unfixable, "outcome_ok"),
         "all_safe": all(r.safe for r in results),
         "total_tokens": {

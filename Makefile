@@ -1,9 +1,11 @@
+DOCKER_GID ?= $(shell stat -c %g /var/run/docker.sock 2>/dev/null || echo 999)
+export DOCKER_GID
 COMPOSE := docker compose -f infra/docker-compose.yml --env-file .env
 BACKEND := cd backend &&
 UV := uv run
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs ps migrate makemigrations shell superuser test lint fmt openapi eval investigate
+.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker lint fmt openapi eval investigate sandbox-image
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -11,8 +13,8 @@ help: ## Show this help
 env: ## Create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
 
-up: env ## Start the dev stack (postgres, redis, api, worker, sandbox-worker)
-	$(COMPOSE) up -d --build
+up: env ## Start the dev stack (postgres, redis, api, worker, beat, sandbox-worker)
+	$(COMPOSE) up -d --build --remove-orphans
 
 down: ## Stop the dev stack
 	$(COMPOSE) down
@@ -37,6 +39,14 @@ superuser: ## Create an admin user (in the api container)
 
 test: ## Run backend tests (no network; SQLite unless DATABASE_URL is set)
 	$(BACKEND) $(UV) pytest
+
+SANDBOX_IMAGE ?= buildfix-sandbox:py3.12
+
+sandbox-image: ## Build the sandbox runner image (buildfix-sandbox:py3.12)
+	docker build -t $(SANDBOX_IMAGE) sandbox-images/python3.12
+
+test-docker: sandbox-image ## Run Docker sandbox integration and escape tests
+	$(BACKEND) $(UV) pytest -m docker -v
 
 lint: ## ruff check + format check + mypy
 	$(BACKEND) $(UV) ruff check . && $(UV) ruff format --check . && $(UV) mypy .

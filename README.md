@@ -3,7 +3,7 @@
 Investigates failed GitHub Actions runs on Python repositories, finds the root cause, generates a patch, validates it in an isolated Docker sandbox, and opens a pull request for human review. It never merges.
 
 - Spec: [SPEC.md](SPEC.md) · Build plan: [PLAN.md](PLAN.md) · Per-phase log: [docs.md](docs.md) · Agent instructions: [CLAUDE.md](CLAUDE.md)
-- Status: Phases 0–2 done (structure, backend, agent). Next: sandbox validation.
+- Status: Phases 0–3 built (structure, backend, agent, sandbox validation). Next: GitHub integration and PRs.
 
 ## Architecture (MVP)
 
@@ -15,7 +15,8 @@ Requirements: Docker with Compose, [uv](https://docs.astral.sh/uv/), make.
 
 ```bash
 cp .env.example .env      # set OPENAI_API_KEY when you reach Phase 2
-make up                   # postgres, redis, api, worker, sandbox-worker
+make sandbox-image        # the runner image for sandbox containers
+make up                   # postgres, redis, api, worker, beat, sandbox-worker
 make migrate
 make superuser            # optional: Django admin at http://localhost:8000/admin/
 curl localhost:8000/api/health/
@@ -52,7 +53,9 @@ OpenAPI schema: `GET /api/schema/`, or `make openapi` to write `backend/openapi.
 3. Push `examples/demo-repo` to a new GitHub repo; its CI fails on purpose (see its README).
 4. `make investigate REPO=<you>/buildfix-demo RUN=<run-id> ORG=<org-id>` and follow `/api/investigations/<id>/`.
 
-The agent stops at status `validating` ("patch ready") until the Phase 3 sandbox exists. `make eval` measures it on the seeded fixtures in `evals/` (dry run unless `ARGS="--yes"`).
+Each patch is checked in a throwaway Docker container: first the failing check without the patch (it must still fail), then with the patch (it must pass). A validated fix stays in `validating` with its fix marked `passed` until Phase 4 opens the PR. `POST /api/investigations/{id}/retry/` restarts a `failed` / `unable_to_fix` investigation.
+
+**Sandbox caveat:** the containers are locked down (non-root, read-only root, no capabilities, resource limits, no network while tests run, no credentials), but Docker alone is not a complete security boundary, and the `sandbox-worker` holds the Docker socket, which is root-equivalent on the host. Use BuildFix only on repositories you trust until the sandbox moves to a dedicated hardened host (Phase 7). `make eval` measures it on the seeded fixtures in `evals/` (dry run unless `ARGS="--yes"`).
 
 ## Deployment
 

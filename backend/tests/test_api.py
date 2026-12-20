@@ -184,3 +184,33 @@ def test_dashboard_for_new_user_is_empty(api: APIClient) -> None:
     api.force_authenticate(newbie)
     body = api.get("/api/dashboard/").json()
     assert body["total_investigations"] == 0 and body["recent_activity"] == []
+
+
+def test_sandbox_runs_are_in_detail_and_logs(auth_api: APIClient, world: dict[str, Any]) -> None:
+    from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
+
+    inv = world["a"]["inv"]
+    SandboxRun.objects.create(
+        investigation=inv,
+        proposed_fix=world["a"]["fix"],
+        run_number=1,
+        attempt_number=1,
+        kind=RunKind.PATCHED,
+        status=RunStatus.FINISHED,
+        archive="gone.tar",
+        check_command=["pytest", "-q"],
+        install_commands=[],
+        phase="test",
+        install_ok=True,
+        exit_code=0,
+        output_tail="1 passed",
+        junit={"tests": 1, "failures": 0, "errors": 0, "skipped": 0},
+    )
+    detail = auth_api.get(f"/api/investigations/{inv.pk}/").json()
+    run = detail["sandbox_runs"][0]
+    assert (run["kind"], run["exit_code"], run["check_command"]) == ("patched", 0, ["pytest", "-q"])
+    assert "archive" not in run  # internal hand-off path is not exposed
+    logs = auth_api.get(f"/api/investigations/{inv.pk}/logs/").json()
+    assert logs["sandbox_runs"][0]["output_tail"] == "1 passed"
+    other = world["b"]["inv"]
+    assert auth_api.get(f"/api/investigations/{other.pk}/logs/").status_code == 404

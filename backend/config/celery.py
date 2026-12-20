@@ -27,4 +27,12 @@ app.conf.task_acks_late = True
 app.conf.task_reject_on_worker_lost = True
 app.conf.worker_prefetch_multiplier = 1
 
+# Periodic jobs (run by the `beat` service).
+app.conf.beat_schedule = {
+    "reap-stuck-investigations": {
+        "task": "agent.reap_stuck_investigations",
+        "schedule": 300.0,  # every 5 minutes
+    },
+}
+
 app.autodiscover_tasks()

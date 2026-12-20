@@ -26,6 +26,11 @@ class AgentState(TypedDict, total=False):
     retry_count: int
     validation_output: str
     validation_status: str
+    # validation (Phase 3)
+    sandbox_archives: dict[str, str]
+    check_command: list[str]
+    sandbox_runs: dict[str, int]
+    sandbox_installs: dict[str, list[list[str]]]
     # outcome
     pull_request_url: str
     final_status: str

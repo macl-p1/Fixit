@@ -1,0 +1,162 @@
+"""A small stand-in for the docker SDK client, recording every call the executor makes."""
+
+import io
+import tarfile
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from docker.errors import NotFound
+
+ExecHandler = Callable[[list[str]], tuple[int, bytes]]
+
+
+def default_handler(cmd: list[str]) -> tuple[int, bytes]:
+    return 0, f"ran {' '.join(cmd)}\n".encode()
+
+
+@dataclass
+class FakeContainer:
+    client: "FakeClient"
+    options: dict[str, Any]
+    id: str = "c0ffee"
+    started: bool = False
+    removed: bool = False
+    killed: bool = False
+    archives: list[tuple[str, bytes]] = field(default_factory=list)
+    networks: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def attrs(self) -> dict[str, Any]:
+        return {"NetworkSettings": {"Networks": dict(self.networks)}}
+
+    def start(self) -> None:
+        self.started = True
+        self.networks = {self.options["network"]: {}}
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        self.archives.append((path, data))
+        return True
+
+    def get_archive(self, path: str) -> tuple[Iterator[bytes], dict[str, Any]]:
+        if self.client.junit is None:
+            raise NotFound("no such file")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            data = self.client.junit.encode()
+            info = tarfile.TarInfo("junit.xml")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return iter([buf.getvalue()]), {}
+
+    def reload(self) -> None:
+        pass
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def remove(self, force: bool = False) -> None:
+        self.removed = True
+
+
+class FakeSocket:
+    def __init__(self, on_close: Callable[[bytes], None]) -> None:
+        self.data = bytearray()
+        self.on_close = on_close
+
+    def sendall(self, data: bytes) -> None:
+        self.data.extend(data)
+
+    def shutdown(self, how: int) -> None:
+        pass
+
+    def recv(self, size: int) -> bytes:
+        return b""
+
+    def close(self) -> None:
+        self.on_close(bytes(self.data))
+
+
+class FakeContainers:
+    def __init__(self, client: "FakeClient") -> None:
+        self.client = client
+        self.created: list[FakeContainer] = []
+
+    def create(self, **options: Any) -> FakeContainer:
+        if self.client.fail_create:
+            raise RuntimeError("image not found")
+        container = FakeContainer(self.client, options)
+        self.created.append(container)
+        return container
+
+
+class FakeNetwork:
+    def __init__(self, client: "FakeClient", name: str) -> None:
+        self.client, self.name = client, name
+
+    def disconnect(self, container: FakeContainer, force: bool = False) -> None:
+        self.client.events.append(f"disconnect {self.name}")
+        if not self.client.keep_network:
+            container.networks.pop(self.name, None)
+
+
+class FakeNetworks:
+    def __init__(self, client: "FakeClient") -> None:
+        self.client = client
+        self.existing: set[str] = set()
+
+    def list(self, names: list[str] | None = None) -> list[FakeNetwork]:
+        return [FakeNetwork(self.client, n) for n in (names or []) if n in self.existing]
+
+    def create(self, name: str, **kwargs: Any) -> FakeNetwork:
+        self.existing.add(name)
+        self.client.events.append(f"create network {name}")
+        return FakeNetwork(self.client, name)
+
+    def get(self, name: str) -> FakeNetwork:
+        return FakeNetwork(self.client, name)
+
+
+class FakeAPI:
+    def __init__(self, client: "FakeClient") -> None:
+        self.client = client
+        self.execs: dict[str, dict[str, Any]] = {}
+
+    def exec_create(self, container: str, cmd: list[str], **kwargs: Any) -> dict[str, str]:
+        exec_id = f"exec{len(self.execs)}"
+        self.execs[exec_id] = {"cmd": cmd, "kwargs": kwargs}
+        self.client.events.append("exec " + " ".join(cmd))
+        return {"Id": exec_id}
+
+    def exec_start(self, exec_id: str, stream: bool = False, socket: bool = False) -> Any:
+        entry = self.execs[exec_id]
+        if socket:
+            container = self.client.containers.created[-1]
+            return FakeSocket(lambda data: container.archives.append(("/work", data)))
+        return self._stream(entry)
+
+    def _stream(self, entry: dict[str, Any]) -> Iterator[bytes]:
+        inner = entry["cmd"][4:] if entry["cmd"][:2] == ["timeout", "-k"] else entry["cmd"]
+        if inner[:1] == ["head"] and inner[-1] == "/tmp/junit.xml":
+            code, output = (
+                (1, b"") if self.client.junit is None else (0, self.client.junit.encode())
+            )
+        else:
+            code, output = self.client.handler(inner)
+        entry["exit"] = code
+        yield output
+
+    def exec_inspect(self, exec_id: str) -> dict[str, Any]:
+        return {"ExitCode": self.execs[exec_id].get("exit", 0)}
+
+
+class FakeClient:
+    def __init__(self, handler: ExecHandler = default_handler, junit: str | None = None) -> None:
+        self.handler = handler
+        self.junit = junit
+        self.events: list[str] = []
+        self.keep_network = False
+        self.fail_create = False
+        self.containers = FakeContainers(self)
+        self.networks = FakeNetworks(self)
+        self.api = FakeAPI(self)

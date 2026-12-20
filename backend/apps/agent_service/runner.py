@@ -10,8 +10,9 @@ from django.db import connection
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
-from apps.investigations.models import Investigation
+from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import FINAL_STATUSES
 
@@ -21,8 +22,26 @@ from .state import AgentState
 
 __all__ = ["AgentDeps", "default_deps", "run_agent"]
 
-# Phase 2 stops at "validating" (patch ready); treat it as done until the sandbox exists.
-DONE_STATUSES = {*FINAL_STATUSES, S.VALIDATING}
+# One in-memory saver per process when AGENT_CHECKPOINTER=memory (tests, eval), so a paused
+# graph can be resumed later in the same process. Production uses PostgresSaver.
+_MEMORY_SAVER = InMemorySaver()
+
+
+def reset_memory_checkpoints() -> None:
+    global _MEMORY_SAVER
+    _MEMORY_SAVER = InMemorySaver()
+
+
+def thread_id(investigation: Investigation) -> str:
+    return f"investigation-{investigation.pk}-run-{investigation.run_number}"
+
+
+def is_validated(investigation: Investigation) -> bool:
+    return ProposedFix.objects.filter(
+        investigation=investigation,
+        run_number=investigation.run_number,
+        validation_status=ValidationStatus.PASSED,
+    ).exists()
 
 
 def default_deps() -> AgentDeps:
@@ -32,8 +51,10 @@ def default_deps() -> AgentDeps:
 
     if not settings.OPENAI_API_KEY:
         raise ImproperlyConfigured("Set OPENAI_API_KEY to run the agent")
+    from .sandbox_dispatch import CelerySandbox
+
     llm = OpenAIClient(api_key=settings.OPENAI_API_KEY, model=settings.BUILDFIX_LLM_MODEL)
-    return AgentDeps(llm=llm, github=get_github_client())
+    return AgentDeps(llm=llm, github=get_github_client(), sandbox=CelerySandbox())
 
 
 def _postgres_conninfo() -> str:
@@ -52,7 +73,7 @@ def _postgres_conninfo() -> str:
 @contextmanager
 def checkpointer_for_settings() -> Iterator[BaseCheckpointSaver[Any]]:
     if settings.AGENT_CHECKPOINTER == "memory" or connection.vendor != "postgresql":
-        yield InMemorySaver()
+        yield _MEMORY_SAVER
         return
     from langgraph.checkpoint.postgres import PostgresSaver
 
@@ -81,16 +102,23 @@ def run_agent(
     checkpointer: BaseCheckpointSaver[Any] | None = None,
     interrupt_after: Sequence[str] | None = None,
 ) -> dict[str, Any]:
+    """Start, resume or skip the agent for one investigation.
+
+    Skips finished work; resumes a paused graph (waiting for the sandbox) or an interrupted
+    one from its checkpoint; otherwise starts a fresh run for the current ``run_number``.
+    """
     investigation = Investigation.objects.select_related("repository__installation").get(
         pk=investigation_id
     )
-    if investigation.status in DONE_STATUSES:
+    if investigation.status in FINAL_STATUSES or (
+        investigation.status == S.VALIDATING and is_validated(investigation)
+    ):
         return {"skipped": True, "status": investigation.status}
 
     deps = deps or default_deps()
     config: RunnableConfig = {
-        "configurable": {"thread_id": f"investigation-{investigation_id}"},
-        "recursion_limit": 40,
+        "configurable": {"thread_id": thread_id(investigation)},
+        "recursion_limit": 60,
     }
     saver_cm = (
         nullcontext(checkpointer) if checkpointer is not None else checkpointer_for_settings()
@@ -99,7 +127,10 @@ def run_agent(
         graph = build_graph(deps, saver, interrupt_after=interrupt_after)
         snapshot = graph.get_state(config)
         if snapshot.next:
-            result = graph.invoke(None, config)
+            command: Any = Command(resume="sandbox") if snapshot.interrupts else None
+            result = graph.invoke(command, config)
+        elif snapshot.values:
+            return {"skipped": True, "status": investigation.status}  # this run already finished
         else:
             result = graph.invoke(initial_state(investigation), config)
     return dict(result)

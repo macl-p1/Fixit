@@ -36,6 +36,9 @@ class GitHubAPI(Protocol):
 class AgentDeps:
     llm: LLMClient
     github: GitHubAPI
+    # None = no sandbox (Phase 2 behaviour: stop when the patch applies). Production always
+    # uses CelerySandbox; tests and `make eval --sandbox` use InlineSandbox.
+    sandbox: Any = None
 
 
 @dataclass

@@ -24,7 +24,8 @@ RUN uv sync --frozen $UV_GROUPS
 
 COPY . .
 
-RUN useradd --uid 10001 --create-home app && chown -R app /app
+RUN useradd --uid 10001 --create-home app && chown -R app /app \
+    && mkdir -p /workspaces && chown app /workspaces  # shared hand-off volume (Phase 3)
 USER app
 
 EXPOSE 8000

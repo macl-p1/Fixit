@@ -69,6 +69,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
 
     ProposedFix.objects.update_or_create(
         investigation=inv,
+        run_number=inv.run_number,
         attempt_number=attempt,
         defaults={
             "patch": redact(patch_text),
@@ -88,9 +89,10 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         "retry_count": inv.retry_count,
     }
     if check.ok:
-        update["final_status"] = S.VALIDATING
-        update["status_reason"] = READY_REASON
         update["patch_feedback"] = ""
+        if ctx.deps.sandbox is None:  # no sandbox configured: stop at "patch ready"
+            update["final_status"] = S.VALIDATING
+            update["status_reason"] = READY_REASON
     elif attempt >= max_patch_attempts():
         update["final_status"] = S.UNABLE_TO_FIX
         update["status_reason"] = (

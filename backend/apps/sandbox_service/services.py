@@ -1,0 +1,118 @@
+"""Hand-off between the agent worker and the sandbox worker, and running queued checks.
+
+The agent worker writes a tar of the (patched) workspace into SHARED_WORKSPACE_DIR, a volume
+shared with the sandbox worker. The sandbox worker reads it, runs the check in a fresh
+container, saves the result as a SandboxRun, and deletes the tar. No credentials cross over.
+"""
+
+import contextlib
+import logging
+import tarfile
+from pathlib import Path, PurePosixPath
+from typing import Protocol
+
+from django.conf import settings
+from django.utils import timezone
+
+from apps.agent_service.redact import redact
+
+from .executor import SandboxJob, SandboxResult
+from .models import RunKind, RunStatus, SandboxRun
+
+logger = logging.getLogger(__name__)
+
+
+class Executor(Protocol):
+    def run(self, job: SandboxJob) -> SandboxResult: ...
+
+
+def shared_dir() -> Path:
+    return Path(settings.SHARED_WORKSPACE_DIR)
+
+
+def archive_path(name: str) -> Path:
+    pure = PurePosixPath(name)
+    if not name or pure.is_absolute() or ".." in pure.parts:
+        raise ValueError(f"unsafe archive name: {name!r}")
+    return shared_dir() / pure
+
+
+def write_archive(root: Path, *, investigation_id: int, run_number: int, label: str) -> str:
+    """Tar a workspace (regular files only, relative paths) into the shared folder."""
+    name = f"inv-{investigation_id}-run-{run_number}/{label}.tar"
+    target = archive_path(name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    with tarfile.open(tmp, "w") as tar:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                tar.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
+    tmp.replace(target)  # atomic: the sandbox never sees a half-written archive
+    return name
+
+
+def delete_archive(name: str) -> None:
+    with contextlib.suppress(ValueError):  # an unsafe name was never written
+        archive_path(name).unlink(missing_ok=True)
+
+
+def _save(run: SandboxRun, result: SandboxResult) -> None:
+    run.phase = result.phase
+    run.install_ok = result.install_ok
+    run.exit_code = result.exit_code
+    run.timed_out = result.timed_out
+    run.output_tail = result.output
+    run.junit = result.junit
+    run.error = redact(result.error)
+    run.duration_ms = result.duration_ms
+    run.status = RunStatus.ERROR if result.phase == "setup" and result.error else RunStatus.FINISHED
+    run.finished_at = timezone.now()
+    run.save()
+
+
+def execute_pending_runs(
+    investigation_id: int, run_number: int, attempt: int, executor: Executor
+) -> list[SandboxRun]:
+    """Run every queued check for this attempt (baseline first). Safe to call twice."""
+    runs = SandboxRun.objects.filter(
+        investigation_id=investigation_id, run_number=run_number, attempt_number=attempt
+    ).order_by("kind")  # "baseline" < "patched"
+    done: list[SandboxRun] = []
+    for run in runs:
+        claimed = SandboxRun.objects.filter(pk=run.pk, status=RunStatus.QUEUED).update(
+            status=RunStatus.RUNNING, started_at=timezone.now(), image=settings.SANDBOX_IMAGE
+        )
+        if not claimed:
+            continue  # finished already, or another delivery has it
+        run.refresh_from_db()
+        try:
+            data = archive_path(run.archive).read_bytes()
+        except (OSError, ValueError) as exc:
+            _save(run, SandboxResult(phase="setup", error=f"workspace archive unavailable: {exc}"))
+            done.append(run)
+            continue
+        job = SandboxJob(
+            archive=data,
+            check=list(run.check_command),
+            install=[list(c) for c in run.install_commands],
+            label=f"inv-{investigation_id}-run-{run_number}-attempt-{attempt}-{run.kind}",
+        )
+        try:
+            _save(run, executor.run(job))
+        finally:
+            delete_archive(run.archive)
+        done.append(run)
+        if run.kind == RunKind.BASELINE and run.exit_code == 0 and run.install_ok:
+            logger.info(
+                "baseline passed for investigation %s; failure not reproducible", investigation_id
+            )
+    return done
+
+
+def mark_unrun_as_error(investigation_id: int, run_number: int, attempt: int, error: str) -> None:
+    SandboxRun.objects.filter(
+        investigation_id=investigation_id,
+        run_number=run_number,
+        attempt_number=attempt,
+        status__in=[RunStatus.QUEUED, RunStatus.RUNNING],
+    ).update(status=RunStatus.ERROR, error=redact(error)[:500], finished_at=timezone.now())

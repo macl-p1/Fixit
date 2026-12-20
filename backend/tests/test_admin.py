@@ -13,6 +13,7 @@ PAGES = [
     "investigations/investigation",
     "investigations/proposedfix",
     "pull_requests/pullrequest",
+    "sandbox_service/sandboxrun",
 ]
 
 

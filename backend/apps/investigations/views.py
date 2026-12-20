@@ -1,18 +1,19 @@
 from typing import Any
 
-from django.db import models
+from django.db import models, transaction
 from drf_spectacular.utils import (
     OpenApiParameter,
     extend_schema,
     extend_schema_view,
     inline_serializer,
 )
-from rest_framework import serializers
+from rest_framework import serializers, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
+from rest_framework.throttling import BaseThrottle, ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.organizations.scoping import OrgScopedReadOnlyViewSet, int_param
@@ -24,6 +25,7 @@ from .serializers import (
     InvestigationLogsSerializer,
 )
 from .services import dashboard_summary
+from .status import InvalidTransition, StaleStatus, reset_for_retry
 
 
 @extend_schema_view(
@@ -48,10 +50,10 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
 
     def get_queryset(self) -> models.QuerySet[Investigation]:
         qs = super().get_queryset()
-        if self.action == "retrieve":
-            return qs.prefetch_related("status_changes", "fixes")
+        if self.action in ("retrieve", "retry"):
+            return qs.prefetch_related("status_changes", "fixes", "sandbox_runs")
         if self.action == "logs":
-            return qs.prefetch_related("executions")
+            return qs.prefetch_related("executions", "sandbox_runs")
         if self.action != "list":
             return qs
         repo_id = int_param(self.request, "repository")
@@ -63,6 +65,30 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
                 raise ValidationError({"status": "Unknown status."})
             qs = qs.filter(status=status_filter)
         return qs
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        if self.action == "retry":
+            self.throttle_scope = "retry"
+            return [ScopedRateThrottle()]
+        return super().get_throttles()
+
+    @extend_schema(request=None, responses={202: InvestigationDetailSerializer, 409: dict})
+    @action(detail=True, methods=["post"])
+    def retry(self, request: Request, pk: str | None = None) -> Response:
+        """Start the investigation over (only from failed / unable_to_fix)."""
+        investigation = self.get_object()
+        try:
+            reset_for_retry(investigation, reason=f"Manual retry by {request.user}")
+        except (InvalidTransition, StaleStatus) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        from apps.agent_service.tasks import run_investigation
+
+        pk_value = investigation.pk
+        transaction.on_commit(lambda: run_investigation.delay(pk_value))
+        investigation = self.get_queryset().get(pk=pk_value)
+        return Response(
+            InvestigationDetailSerializer(investigation).data, status=status.HTTP_202_ACCEPTED
+        )
 
     @action(detail=True, methods=["get"])
     def logs(self, request: Request, pk: str | None = None) -> Response:

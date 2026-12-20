@@ -3,7 +3,7 @@ from typing import Any
 
 from apps.agent_service.state import AgentState
 from apps.investigations.models import InvestigationStatus as S
-from apps.investigations.status import FINAL_STATUSES, transition
+from apps.investigations.status import FINAL_STATUSES, set_reason, transition
 
 from ..workspace import Workspace
 from .base import NodeContext
@@ -16,6 +16,8 @@ def finalize_investigation(state: AgentState, ctx: NodeContext) -> dict[str, Any
     inv.refresh_from_db()
     if inv.status != target and inv.status not in FINAL_STATUSES:
         transition(inv, target, reason=reason)
+    elif inv.status == target and reason and inv.status_reason != reason:
+        set_reason(inv, reason)  # e.g. still "validating", now with "Validated: ..."
 
     path = state.get("workspace_path")
     if path and Path(path).exists():

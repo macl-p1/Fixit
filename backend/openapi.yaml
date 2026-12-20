@@ -264,6 +264,35 @@ paths:
               schema:
                 $ref: '#/components/schemas/InvestigationLogs'
           description: ''
+  /api/investigations/{id}/retry/:
+    post:
+      operationId: investigations_retry_create
+      description: Start the investigation over (only from failed / unable_to_fix).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this investigation.
+        required: true
+      tags:
+      - investigations
+      security:
+      - cookieAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationDetail'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/pull-requests/:
     get:
       operationId: pull_requests_list
@@ -542,6 +571,11 @@ components:
           items:
             $ref: '#/components/schemas/ProposedFix'
           readOnly: true
+        sandbox_runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SandboxRun'
+          readOnly: true
       required:
       - branch
       - commit_sha
@@ -551,6 +585,7 @@ components:
       - pull_request
       - repository
       - run_url
+      - sandbox_runs
       - status_history
       - workflow_name
       - workflow_run_id
@@ -624,9 +659,15 @@ components:
           items:
             $ref: '#/components/schemas/AgentExecution'
           readOnly: true
+        sandbox_runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SandboxRun'
+          readOnly: true
       required:
       - executions
       - id
+      - sandbox_runs
     InvestigationStatusEnum:
       enum:
       - pending
@@ -651,6 +692,14 @@ components:
         * `completed` - Completed
         * `failed` - Failed
         * `unable_to_fix` - Unable to fix
+    KindEnum:
+      enum:
+      - baseline
+      - patched
+      type: string
+      description: |-
+        * `baseline` - Baseline (no patch)
+        * `patched` - Patched
     Login:
       type: object
       properties:
@@ -936,6 +985,106 @@ components:
         * `owner` - Owner
         * `admin` - Admin
         * `developer` - Developer
+    SandboxRun:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        run_number:
+          type: integer
+          readOnly: true
+        attempt_number:
+          type: integer
+          readOnly: true
+        kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SandboxRunStatusEnum'
+          readOnly: true
+        check_command:
+          readOnly: true
+        install_commands:
+          readOnly: true
+        phase:
+          type: string
+          readOnly: true
+        install_ok:
+          type: boolean
+          readOnly: true
+          nullable: true
+        exit_code:
+          type: integer
+          readOnly: true
+          nullable: true
+        timed_out:
+          type: boolean
+          readOnly: true
+        output_tail:
+          type: string
+          readOnly: true
+        junit:
+          readOnly: true
+          nullable: true
+        error:
+          type: string
+          readOnly: true
+        image:
+          type: string
+          readOnly: true
+        duration_ms:
+          type: integer
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        started_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+      required:
+      - attempt_number
+      - check_command
+      - created_at
+      - duration_ms
+      - error
+      - exit_code
+      - finished_at
+      - id
+      - image
+      - install_commands
+      - install_ok
+      - junit
+      - kind
+      - output_tail
+      - phase
+      - run_number
+      - started_at
+      - status
+      - timed_out
+    SandboxRunStatusEnum:
+      enum:
+      - queued
+      - running
+      - finished
+      - error
+      type: string
+      description: |-
+        * `queued` - Queued
+        * `running` - Running
+        * `finished` - Finished
+        * `error` - Sandbox error
     StatusChange:
       type: object
       properties:
