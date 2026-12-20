@@ -400,17 +400,67 @@ Browser ──► Next.js (localhost:3000)
 - Security headers from Next config: CSP (`default-src 'self'`), `frame-ancestors 'none'`, `Referrer-Policy`, `X-Content-Type-Options`.
 - No secrets in frontend env vars; the only one is the proxy target (`API_ORIGIN`).
 
+### End-to-end test: the real user journey
+
+The final E2E walks the whole product the way a user does, not just "login renders":
+
+> **Register → Install GitHub App → Connect repository → Trigger a failed workflow → Watch the investigation → See the validated PR**
+
+It runs in two forms:
+
+**A. Automated (`make e2e`, and in CI on every push).** Playwright drives the real UI, which talks to the real API, Celery workers, Postgres, Redis and **the real Docker sandbox**. Only the two outside services are replaced, because CI can't sign in to GitHub or approve an install, and shouldn't spend OpenAI money on every push:
+
+- **GitHub stub** (`e2e/github_stub/`, Python standard library) plays both github.com and api.github.com:
+  - the install page, with an **Install** button that redirects back to our callback with `installation_id`, `code` and `state`, like GitHub does
+  - the OAuth code exchange and `/user/installations`
+  - installation tokens and the installation's repositories
+  - the workflow run, its jobs and its log
+  - the repository tarball (the demo repo with its seeded bug)
+  - Git Data and pull requests, which it records
+  - a control endpoint, `POST /_stub/trigger-failed-run`, that sends a **signed** `workflow_run` webhook to `/api/webhooks/github/`, exactly as GitHub would after a failed push
+- **Scripted LLM** (`BUILDFIX_LLM_PROVIDER=scripted`): replays recorded model answers for the demo bug, the same answers a real run produced. The agent still runs every real step: log parsing, workspace, patch rules, `git apply`, sandbox baseline and patched runs, PR body and Git Data calls.
+
+Journey steps and what each asserts:
+
+| Step | User action (Playwright) | Assert |
+|---|---|---|
+| 1. Register | fill `/register`, submit | lands on the dashboard, signed in, with zero repos |
+| 2. Install | Settings → **Install GitHub App** → stub install page → **Install** | back on Settings with "installed"; the installation is listed |
+| 3. Connect | pick `acme/buildfix-demo` → **Connect** | shows as connected; appears on Repositories and the dashboard |
+| 4. Trigger | test calls the stub's trigger, standing in for "push a broken commit" | the webhook returns 202; a new investigation appears on the dashboard within seconds, without a reload (polling) |
+| 5. Watch | open the investigation | the status badge moves through at least `analyzing` and `validating` to `completed` **without a reload**; the timeline lists each status; polling stops at the final status |
+| 6. Validated PR | — | root cause card (the demo's real error type); the diff shows the one-line fix; sandbox **before: failed, after: passed** with test counts; PR card links to the stub's PR; the stub recorded exactly one PR on a `buildfix/` branch, against the failing branch, never merged |
+
+Guard rails for the stand-ins:
+- The stub's URLs and the scripted LLM are accepted **only** by a dedicated `config.settings.e2e` module. In `dev` and `prod` settings, GitHub URLs must be the real ones, and `scripted` is refused at startup.
+- Neither stand-in lives in the production code path: the stub is a separate container, and the scripted LLM is an `LLMClient` like the test fake.
+
+**B. Real run, once, with you present.** The same journey against real GitHub and OpenAI, using the Browser pane:
+1. A fresh user registers at `localhost:3000`.
+2. They click **Install GitHub App**; you sign in on github.com and approve, which only you can do.
+3. They connect `buildfix-demo`.
+4. I push a broken commit to a new branch (with your OK).
+5. We watch the investigation page update live until the real PR appears.
+
+Evidence (screens, the PR link) goes in docs.md. It costs a few OpenAI calls and writes to `buildfix-demo`, so it runs only with your OK.
+
+Before B: the App's installation is currently linked to the old dev organization, so a fresh user would get "linked to another organization". The dev link is removed first. That's local dev data only, and I'll ask before deleting it.
+
 ### Backend changes (small)
 - `GET /api/github/callback/` redirects to `FRONTEND_URL` with the result. JSON stays available with `?format=json` for scripts and tests.
 - New setting `FRONTEND_URL`; dev adds `http://localhost:3000` to `CSRF_TRUSTED_ORIGINS`.
 - Regenerate `openapi.yaml` and check its `operationId`s and enums are stable for codegen.
+- **For the E2E only:**
+  - `GITHUB_API_URL` and `GITHUB_WEB_URL` settings, with the real hosts as defaults. Only `config.settings.e2e` may change them, and the host allowlist follows them.
+  - A `scripted` `LLMClient` that reads recorded answers, allowed only in that same settings module. Tests check that `dev` and `prod` refuse both.
+  - The UI's "GitHub link" origin comes from config (default `https://github.com`), so stub PR links render in the E2E.
 
 ### Dependencies (new, all frontend)
 - `next`, `react`, `react-dom`, `tailwindcss`: the stack chosen in SPEC.
 - `@tanstack/react-query`: polling, caching, refetch after actions.
 - `openapi-typescript` (dev) + `openapi-fetch`: typed API without hand-written types.
 - `vitest`, `@testing-library/react`, `jsdom` (dev): unit and component tests.
-- `@playwright/test` (dev): one end-to-end smoke suite, run in the official Playwright Docker image.
+- `@playwright/test` (dev): the end-to-end journey, run in the official Playwright Docker image.
 - Node isn't installed on this machine, so everything runs in a `node:22-alpine` container (Compose service and `make` targets). **Pulling the images and npm packages is a download; it starts only after your OK.**
 
 ### Tasks
@@ -422,13 +472,17 @@ Browser ──► Next.js (localhost:3000)
 - [ ] Repositories list + detail
 - [ ] Investigation detail (status polling, timeline, root cause, attempts with `DiffView` and sandbox results, agent steps, logs, PR card, retry)
 - [ ] Settings (account, installations, install button, connect/disconnect)
-- [ ] Component tests (Vitest) + Playwright smoke (login → dashboard → investigation → retry; settings connect)
-- [ ] CI `frontend` job: lint, typecheck, unit tests, build, generated-types-up-to-date; e2e against the Compose stack
+- [ ] Component tests (Vitest)
+- [ ] E2E stand-ins: GitHub stub container, scripted LLM recorded from a real demo run, `config.settings.e2e`, configurable GitHub URLs with guards (+ backend tests that `dev`/`prod` refuse them)
+- [ ] E2E journey (Playwright): Register → Install → Connect → Trigger failed run → Watch live → Validated PR; plus a short retry test (a scripted bad patch ends `unable_to_fix`, **Retry** in the UI starts a new run)
+- [ ] CI `frontend` job: lint, typecheck, unit tests, build, generated types up to date. CI `e2e` job: builds the sandbox image, brings up the Compose stack with the `e2e` profile, and runs the journey
+- [ ] Real run B with the owner (paid; writes to `buildfix-demo`); results in docs.md
 - [ ] README, CLAUDE.md commands, SPEC, docs.md
 
 ### Done when
 - [ ] `make up` serves the UI at `http://localhost:3000`, and every API call goes through the proxy (same origin)
-- [ ] A new user can register, sign in, install the App, connect `buildfix-demo`, and see its investigations
+- [ ] **Automated journey (A) passes locally and in CI:** Register → Install GitHub App → Connect repository → Trigger failed workflow → Watch investigation (live, no reloads) → See validated PR (before failed, after passed, one PR on a `buildfix/` branch, not merged)
+- [ ] **Real journey (B) done once with the owner** against real GitHub and OpenAI, ending in a real PR on `buildfix-demo`
 - [ ] An investigation page updates live while the agent runs, then stops polling at a final status, and shows root cause, diff, sandbox before/after, agent steps, logs and the PR link
 - [ ] Retry works from the UI; Disconnect and Connect work for admins and are hidden for developers
 - [ ] Tests:
@@ -437,8 +491,7 @@ Browser ──► Next.js (localhost:3000)
   - model or log text containing HTML or `<script>` shows as text
   - a non-GitHub link isn't rendered as a link
   - CSRF header is sent on unsafe requests
-- [ ] Lint, typecheck, unit tests, build and e2e pass locally and in CI
-- [ ] Checked by hand in the Browser pane against the real stack (the demo repo's two investigations and PRs)
+- [ ] Lint, typecheck, unit tests and build pass locally and in CI
 
 ---
 
@@ -499,6 +552,7 @@ Browser ──► Next.js (localhost:3000)
 | 2026-12-20 | 4 | Disconnecting a repo, or deleting the installation, is soft (`is_active = false`, `suspended_at`) so history is kept |
 | 2026-12-20 | 4 | Added `GET /api/github/installations/` and `/{id}/repositories/` so a user can pick what to connect |
 | 2026-12-20 | 4 | Dev webhooks arrive through smee.io (owner's choice) via `scripts/smee_forward.py` (`make smee`), standard library only; the signature check stays strict |
+| 2026-12-20 | 5 | The E2E is the full user journey (owner's requirement). Automated in CI with a GitHub stub and a scripted LLM, both allowed only under `config.settings.e2e`; run once for real with the owner |
 
 ## Open questions
 

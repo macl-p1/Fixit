@@ -73,7 +73,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 - Celery tasks: idempotent, take IDs, `acks_late`.
 - Migrations: one logical change each; never edit an applied migration.
 - Config from env vars (`config/settings/`, `.env.example`). No secrets in git.
-- No new dependency without saying why. No mocks for core functionality unless asked; external services (GitHub, OpenAI) are faked only in unit tests.
+- No new dependency without saying why. No mocks for core functionality unless asked. External services (GitHub, OpenAI) are faked only in tests: unit tests, and the E2E journey's GitHub stub and scripted LLM. Those stand-ins are allowed only under `config.settings.e2e` and never in `dev` or `prod` code paths. Real-service checks are run by hand, with the owner's OK.
 
 ### LLM code (`apps/agent_service`, Phase 2)
 - OpenAI via the official `openai` SDK, behind an `LLMClient` protocol. Nodes never import `openai` directly. Model from `BUILDFIX_LLM_MODEL`, key from `OPENAI_API_KEY`.

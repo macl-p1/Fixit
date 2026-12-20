@@ -121,6 +121,10 @@ Status updates via polling. No WebSockets.
 - Repo, log and model text is always rendered as plain text, and external links go only to `https://github.com/`.
 - After a GitHub App install, the callback redirects to the frontend's Settings page.
 
+**End-to-end acceptance (Phase 5):** the E2E test is the full user journey: Register → Install GitHub App → Connect repository → Trigger failed workflow → Watch investigation → See validated PR.
+- **Automated (CI):** real UI, API, workers and Docker sandbox. GitHub is replaced by a stub container, and OpenAI by recorded answers. Both are allowed only by a dedicated `e2e` settings module.
+- **Real run:** the same journey once against real GitHub and OpenAI, with the owner present.
+
 ## 4. LangGraph agent
 
 ### 4.1 Nodes and flow
