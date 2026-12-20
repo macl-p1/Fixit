@@ -22,8 +22,10 @@ backend/                    Django project (uv-managed, Python 3.12)
     agent_service/          LangGraph agent (Phase 2): llm/, nodes/, prompts/, graph.py, state.py,
                             schemas.py, redact.py, log_parser.py, workspace.py, tools.py,
                             patching.py, tasks.py, management/commands/investigate_run.py
-    sandbox_service/        Docker sandbox (Phase 3)
+    sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
+                            install.py, tasks.py, SandboxRun model
   tests/                    pytest suite + factories.py
+sandbox-images/             runner image(s) for the sandbox, e.g. python3.12/Dockerfile (Phase 3)
 frontend/                   Next.js (Phase 5)
 evals/fixtures/             seeded-failure repos + recorded CI logs for `make eval` (Phase 2)
 infra/                      docker-compose.yml (dev); EC2 deployment files (Phase 6)
@@ -43,6 +45,7 @@ make test          # backend pytest (SQLite unless DATABASE_URL is set; no netwo
 make lint          # ruff check + format check + mypy --strict
 make fmt           # ruff format + ruff check --fix
 make openapi       # regenerate backend/openapi.yaml
+make sandbox-image # build buildfix-sandbox:py3.12 (Phase 3)
 make eval          # agent vs evals/fixtures: dry run; ARGS="--yes" = REAL OpenAI calls (ask first)
 make investigate REPO=owner/name RUN=<run-id> ORG=<org-id>   # real failed run (needs App + key)
 ```
@@ -51,7 +54,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 ## Invariants (a change that weakens one is wrong even if tests pass)
 
-1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply --check` (argument list, no shell, timeout), and nothing else.
+1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. Never relax these without an escape test and a SPEC update.
 2. **Secrets stay out:** GitHub App key, installation tokens and LLM keys never go into prompts, logs, DB rows, exceptions or sandbox containers.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.
@@ -83,7 +86,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 - Work test-first (`.claude/skills/test-driven-development`). Every change ships with tests; use `tests/factories.py`.
 - Security-relevant code needs negative tests: tampered signatures, `../` paths, symlinks, skip markers, secrets in logs, cross-org access.
-- Docker-dependent tests are marked `@pytest.mark.docker`.
+- Docker-dependent tests are marked `@pytest.mark.docker` (they need the sandbox image; CI builds it). Sandbox changes need an escape test: network, filesystem, privileges, env, PIDs, memory, timeout.
 
 ## Working in this repo
 

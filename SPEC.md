@@ -73,14 +73,19 @@ Confidence is an estimate, not a guarantee. Below a configurable threshold (defa
 - The patch must apply cleanly (`git apply --check`) in the temporary workspace before any test runs.
 
 ### 3.6 Sandbox validation
-Steps: apply the patch → install permitted dependencies → run pytest → capture stdout/stderr and exit code → decide pass/fail.
+Steps: apply the patch → install permitted dependencies → run the failing check (the CI step's command if it's an allowlisted pytest/ruff/flake8/mypy command, otherwise `python -m pytest -q`) → capture stdout/stderr and exit code → decide pass/fail.
+
+On the first attempt the same check also runs **without** the patch (baseline). If the baseline already passes, the failure isn't reproducible in the sandbox, and the investigation ends as `unable_to_fix` rather than "fixing" an environment problem.
+
+Implementation (Phase 3): one fresh container per run, created with the Docker SDK by the sandbox worker. The patched workspace arrives as a tarball on a volume shared with the agent worker and is copied into a size-capped tmpfs (`/work`). Dependencies go into a venv on another size-capped tmpfs (`/deps`) while the container is on the sandbox network; the network is then disconnected before the check runs. Each phase runs under `timeout`, with an outer watchdog.
 
 Requirements:
 - Runs in throwaway Docker containers, separate from the Django app. Only the sandbox worker talks to Docker.
 - No application secrets, GitHub keys/tokens or LLM keys inside the sandbox.
 - Non-root user, `--cap-drop=ALL`, `no-new-privileges`, no privileged containers, no host-sensitive mounts (only the temp workspace).
 - CPU, memory, PID, disk and wall-clock limits.
-- Restricted network: dependency install only; tests run with `--network=none`.
+- Restricted network: dependency install only; the container is disconnected from all networks before tests run. (An egress allowlist proxy is postponed in the MVP.)
+- Disk limit: `/work`, `/deps` and `/tmp` are size-capped tmpfs mounts on a read-only root filesystem.
 - Workspaces are deleted afterwards.
 - Docker alone is not a complete security boundary. Before accepting arbitrary public repositories, move the sandbox to a dedicated host and add stronger isolation (e.g. gVisor).
 - **The Docker socket is root-equivalent access to its host.** Only the sandbox worker mounts it; the API and agent worker never do. Treat the sandbox worker's host as privileged. Until execution moves to a dedicated hardened host, run only repositories you trust (your own, or a demo repo).
@@ -111,7 +116,9 @@ fetch_failure_logs → analyze_logs → retrieve_repository_context → identify
 Unhandled error in any node → finalize_investigation (failed)
 ```
 
-**Interim (Phase 2):** there's no sandbox yet, so the graph stops after a patch passes the patch rules and `git apply --check`. The investigation is left in `validating` with the reason "patch ready; awaiting sandbox validation". Retries in Phase 2 cover only patches that are rejected or don't apply. Phase 3 adds the validation nodes after this point.
+**Validation (Phase 3):** `apply_patch` applies the normalized patch to a copy of the workspace with plain `git apply`. `validate_patch` queues a sandbox job and pauses the graph (LangGraph `interrupt()`); the agent task ends. When the sandbox job stores its `SandboxRun` results, it re-queues the agent, which resumes from the checkpoint. `evaluate_validation` then decides: passed, retry with the test output as feedback, or `unable_to_fix` (baseline passed, dependencies wouldn't install, or attempts exhausted). Until Phase 4 adds PR creation, a validated fix leaves the investigation in `validating` with its fix marked `passed`.
+
+**Interim (Phase 2, superseded by Phase 3):** there's no sandbox yet, so the graph stops after a patch passes the patch rules and `git apply --check`. The investigation is left in `validating` with the reason "patch ready; awaiting sandbox validation". Retries in Phase 2 cover only patches that are rejected or don't apply. Phase 3 adds the validation nodes after this point.
 
 ### 4.2 Typed state
 `investigation_id, repository_id, workflow_run_id, logs, repository_context, error_analysis, root_cause, confidence, proposed_patch, validation_output, validation_status, retry_count, pull_request_url, final_status`.
@@ -150,9 +157,10 @@ backend/apps/
 | OrganizationMember | organization, user, role (owner/admin/developer), created_at | unique (organization, user) |
 | GitHubInstallation | organization, installation_id, account_login, account_type, suspended_at | installation_id unique |
 | Repository | organization, installation, github_repository_id, name, full_name, default_branch, is_active | github_repository_id unique |
-| Investigation | repository, workflow_run_id, run_attempt, workflow_name, branch, commit_sha, failure_logs, status, status_reason, error_type, root_cause, affected_files, explanation, confidence, retry_count, created_at, started_at, completed_at | unique (repository, workflow_run_id): no duplicate investigations per run; indexes on status, created_at |
+| Investigation | repository, workflow_run_id, run_attempt, workflow_name, branch, commit_sha, failure_logs, status, status_reason, error_type, root_cause, affected_files, explanation, confidence, retry_count, run_number (Phase 3: bumped on manual retry), created_at, started_at, completed_at | unique (repository, workflow_run_id): no duplicate investigations per run; indexes on status, created_at |
 | StatusChange | investigation, from_status, to_status, reason, created_at | every transition persisted |
-| ProposedFix | investigation, attempt_number, patch (unified diff), explanation, files_changed, validation_status, validation_output, exit_code, created_at | unique (investigation, attempt_number) |
+| ProposedFix | investigation, attempt_number, patch (unified diff, normalized hunk counts), explanation, files_changed, validation_status, validation_output, exit_code, created_at | unique (investigation, attempt_number) |
+| SandboxRun (Phase 3) | investigation, proposed_fix (null for baseline), attempt_number, kind (baseline/patched), command, install_command, phase reached, exit_code, timed_out, output_tail (redacted), junit summary, image, duration_ms, created_at, finished_at | unique (investigation, attempt_number, kind) |
 | PullRequest | investigation, proposed_fix, number, url, branch_name, base_branch, status, created_at | one per investigation |
 | AgentExecution | investigation, node_name, attempt_number, status, input_summary, output_summary, error, token_usage, started_at, finished_at, duration_ms | — |
 
@@ -176,7 +184,7 @@ Base path `/api/`. Session-cookie auth with CSRF. Lists are paginated; inputs va
 | GET | `/api/investigations/{id}/logs/` | 1 |
 | GET | `/api/pull-requests/`, `/api/pull-requests/{id}/` | 1 |
 | GET | `/api/dashboard/` | 1 |
-| POST | `/api/investigations/{id}/retry/` | 3 |
+| POST | `/api/investigations/{id}/retry/` (only from `failed`/`unable_to_fix`; resets to `pending`, new `run_number`, keeps history) | 3 |
 | GET | `/api/github/install/`, `/api/github/callback/` | 4 |
 | POST | `/api/repositories/connect/` | 4 |
 | DELETE | `/api/repositories/{id}/` | 4 |
@@ -198,7 +206,8 @@ any non-final status → failed   (unhandled error)
 
 - Final: `completed`, `failed`, `unable_to_fix`.
 - Every transition is persisted as a `StatusChange` row, through one function that refuses invalid or stale (concurrent) transitions.
-- A periodic task marks investigations stuck for more than 30 minutes as `failed`. Nothing silently disappears.
+- A periodic task (Celery beat, every 5 min) marks investigations with no status change for 30 minutes, and no sandbox job still running, as `failed`. Nothing silently disappears.
+- A manual retry is the only way out of a final status: `failed`/`unable_to_fix` → `pending`, recorded as a `StatusChange`.
 
 ## 8. Deployment (MVP)
 
