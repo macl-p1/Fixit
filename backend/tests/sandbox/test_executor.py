@@ -107,7 +107,11 @@ def test_happy_path_order_and_results() -> None:
     events = client.events
     venv = events.index("exec timeout -k 5 240 python -m venv --system-site-packages /deps/venv")
     disconnect = events.index("disconnect buildfix-sandbox")
-    test = next(i for i, e in enumerate(events) if e.startswith("exec timeout -k 5 180 pytest -q"))
+    test = next(
+        i
+        for i, e in enumerate(events)
+        if e.startswith("exec timeout -k 5 180 python -P -m pytest -q")
+    )
     assert venv < disconnect < test  # install online, then network removed, then tests
     test_exec = next(e for e in client.api.execs.values() if "pytest" in e["cmd"])
     assert test_exec["kwargs"]["user"] == "10001:10001"

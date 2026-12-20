@@ -28,7 +28,7 @@ from django.conf import settings
 
 from apps.agent_service.redact import redact
 
-from .commands import JUNIT_PATH, is_allowed, with_reporting
+from .commands import JUNIT_PATH, in_venv, is_allowed, with_reporting
 from .install import is_allowed_install
 
 logger = logging.getLogger(__name__)
@@ -212,10 +212,11 @@ class DockerExecutor:
                 return result
 
             result.phase = "test"
-            check = with_reporting(job.check)
+            command = in_venv(job.check)
+            check = with_reporting(command)
             began = time.monotonic()
             code, text = self._exec(container, check, self.limits.test_timeout)
-            output.append(f"$ {' '.join(job.check)}\n{text}")
+            output.append(f"$ {' '.join(command)}\n{text}")
             result.exit_code = code
             result.timed_out = _timed_out(code, time.monotonic() - began, self.limits.test_timeout)
             if code == 137 and not result.timed_out:

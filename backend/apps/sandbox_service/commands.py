@@ -34,7 +34,28 @@ def _token_ok(token: str) -> bool:
 
 
 def _is_pytest(argv: list[str]) -> bool:
-    return argv[:1] == ["pytest"] or argv[1:3] == ["-m", "pytest"]
+    if argv[:1] == ["pytest"]:
+        return True
+    rest = argv[1:]
+    if rest[:1] == ["-P"]:
+        rest = rest[1:]
+    return rest[:2] == ["-m", "pytest"]
+
+
+# Python tools that import the repo or its dependencies. ruff is a native binary and is left as is.
+_BARE_TOOLS = {"pytest", "flake8", "mypy"}
+
+
+def in_venv(argv: list[str]) -> list[str]:
+    """Run a bare tool command as ``python -P -m <tool>`` so it uses the venv's interpreter.
+
+    The image already ships these tools, so pip doesn't put their scripts in ``/deps/venv/bin``
+    and a bare ``pytest`` would run the image's copy, which can't import the repo's installed
+    dependencies. ``-P`` keeps the working directory off ``sys.path``, as with the bare script.
+    """
+    if argv[:1] and argv[0] in _BARE_TOOLS:
+        return ["python", "-P", "-m", *argv]
+    return list(argv)
 
 
 def is_allowed(argv: list[str]) -> bool:

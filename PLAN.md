@@ -214,7 +214,7 @@ No new Python dependencies (`docker` is already installed).
 - [x] Retry API + reaper + beat
 - [x] Compose / CI updates
 - [x] Whole-workflow tests
-- [x] Demo + eval with sandbox (real OpenAI calls, approved 2026-12-20): demo validated; eval 8/8 diagnosis, 5/7 validated; two patch-format fixes made after it
+- [x] Demo + eval with sandbox (real OpenAI calls, approved 2026-12-20): demo validated; eval 8/8 diagnosis, 5/7 validated, then 6/7 on rerun; fixes for patch format, eval scoring and bare `pytest` in the venv
 - [x] docs.md entry
 
 **Done when:** (a) all tests pass, including the Docker-marked ones in CI; (b) on the demo repo, the agent's patch is validated in the sandbox (`passed`, tests green) and the investigation shows it; (c) a deliberately bad patch ends in `unable_to_fix` after 3 attempts with each attempt's sandbox output stored; (d) every escape test is contained.

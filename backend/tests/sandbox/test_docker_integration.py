@@ -203,3 +203,20 @@ def test_failed_install_is_reported(docker_client) -> None:  # type: ignore[no-u
         limits=replace(LIMITS, install_timeout=90),
     )
     assert result.phase == "install" and result.install_ok is False and result.exit_code != 0
+
+
+def test_bare_pytest_sees_installed_dependencies(docker_client) -> None:  # type: ignore[no-untyped-def]
+    # Regression (eval 2026-12-20): CI runs plain `pytest`; pytest is already in the image, so
+    # the venv has no pytest script and the image's pytest couldn't import venv packages.
+    install = [*VENV, ["/deps/venv/bin/pip", "install", "--no-input", "-r", "requirements.txt"]]
+    files = {
+        "requirements.txt": "pytest\nsix==1.16.0\n",
+        "src/pkg/__init__.py": "import six\nOK = six.PY3\n",
+        "pyproject.toml": '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+        "tests/test_pkg.py": "from pkg import OK\ndef test_ok():\n    assert OK\n",
+    }
+    result = run(docker_client, files, install=install, check=["pytest", "-q"])
+    if not result.install_ok:
+        pytest.skip(f"no internet for the install phase: {result.output[-300:]}")
+    assert result.exit_code == 0, result.output
+    assert result.junit == {"tests": 1, "errors": 0, "skipped": 0, "failures": 0}

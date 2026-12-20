@@ -124,3 +124,30 @@ def test_pyproject_with_only_tool_config_is_not_installed(tmp_path: Path) -> Non
 
 def test_broken_pyproject_is_ignored(tmp_path: Path) -> None:
     assert install_commands(make_repo(tmp_path, {"pyproject.toml": "not [valid toml"})) == [VENV]
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["pytest", "-q"], ["python", "-P", "-m", "pytest", "-q"]),
+        (["ruff", "check", "."], ["ruff", "check", "."]),  # a binary; no project imports
+        (["ruff", "format", "--check"], ["ruff", "format", "--check"]),
+        (["flake8", "src"], ["python", "-P", "-m", "flake8", "src"]),
+        (["mypy", "src"], ["python", "-P", "-m", "mypy", "src"]),
+        (["python", "-m", "pytest", "-q"], ["python", "-m", "pytest", "-q"]),
+        (["python3", "-m", "mypy"], ["python3", "-m", "mypy"]),
+    ],
+)
+def test_bare_tools_run_through_the_venv_python(argv: list[str], expected: list[str]) -> None:
+    from apps.sandbox_service.commands import in_venv
+
+    assert in_venv(argv) == expected
+
+
+def test_rewritten_pytest_still_gets_junit() -> None:
+    from apps.sandbox_service.commands import in_venv
+
+    assert with_reporting(in_venv(["pytest", "-q"]))[-2:] == [
+        "no:cacheprovider",
+        f"--junitxml={JUNIT_PATH}",
+    ]

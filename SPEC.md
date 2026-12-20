@@ -73,7 +73,7 @@ Confidence is an estimate, not a guarantee. Below a configurable threshold (defa
 - The patch must apply cleanly (`git apply --check`) in the temporary workspace before any test runs.
 
 ### 3.6 Sandbox validation
-Steps: apply the patch → install permitted dependencies → run the failing check (the CI step's command if it's an allowlisted pytest/ruff/flake8/mypy command, otherwise `python -m pytest -q`) → capture stdout/stderr and exit code → decide pass/fail.
+Steps: apply the patch → install permitted dependencies → run the failing check (the CI step's command if it's an allowlisted pytest/ruff/flake8/mypy command, otherwise `python -m pytest -q`; bare `pytest`/`flake8`/`mypy` run as `python -P -m <tool>` so they use the venv's interpreter) → capture stdout/stderr and exit code → decide pass/fail.
 
 On the first attempt the same check also runs **without** the patch (baseline). If the baseline already passes, the failure isn't reproducible in the sandbox, and the investigation ends as `unable_to_fix` rather than "fixing" an environment problem.
 
