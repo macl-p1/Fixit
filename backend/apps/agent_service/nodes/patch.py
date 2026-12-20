@@ -5,7 +5,7 @@ from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.models import ProposedFix, ValidationStatus
 from apps.investigations.status import max_patch_attempts
 
-from ..patching import PatchCheck, check_patch, normalize_patch
+from ..patching import PatchCheck, check_patch, normalize_patch, trim_eof_context
 from ..prompts import render, untrusted
 from ..redact import redact
 from ..schemas import PatchProposal
@@ -49,6 +49,8 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     ctx.track(result)
     proposal = result.value
     patch_text = normalize_patch(proposal.patch) if proposal.patch.strip() else proposal.patch
+    if patch_text.strip():
+        patch_text = trim_eof_context(workspace, patch_text)
 
     if redact(patch_text) != patch_text:
         check = PatchCheck(False, "patch contains what looks like a credential")

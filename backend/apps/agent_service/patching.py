@@ -61,6 +61,59 @@ def normalize_patch(patch: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def _file_line_count(workspace: Workspace, path: str) -> int | None:
+    """Lines in a workspace file, or None if it is missing, outside the root or unreadable."""
+    try:
+        target = workspace.resolve(path)
+    except Exception:  # noqa: BLE001 - any confinement error means "don't touch"
+        return None
+    if target.is_symlink() or not target.is_file():
+        return None
+    try:
+        return len(target.read_bytes().splitlines())
+    except OSError:
+        return None
+
+
+def trim_eof_context(workspace: Workspace, patch: str) -> str:
+    """Drop blank context lines that a hunk claims exist past the end of its file.
+
+    Models often end a hunk with an extra blank context line the file doesn't have, so the
+    hunk can't match. Only trailing *blank* context lines beyond the file's last line are
+    removed; anything else is left for ``git apply`` to judge. Expects a normalized patch.
+    """
+    lines = patch.strip("\n").splitlines()
+    out: list[str] = []
+    current: str | None = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("--- "):
+            current = _strip_prefix(line[4:].split("\t")[0])
+        header = _HUNK.match(line)
+        if not header:
+            out.append(line)
+            i += 1
+            continue
+        body: list[str] = []
+        i += 1
+        while i < len(lines) and not (
+            _HUNK.match(lines[i]) or lines[i].startswith(("--- ", "diff --git "))
+        ):
+            body.append(lines[i])
+            i += 1
+        total = _file_line_count(workspace, current) if current else None
+        if total is not None:
+            old = sum(1 for b in body if b[:1] in (" ", "-"))
+            excess = int(header.group(1)) + old - 1 - total
+            while excess > 0 and body and body[-1].strip() == "" and body[-1][:1] == " ":
+                body.pop()
+                excess -= 1
+        out.append(line)
+        out.extend(body)
+    return normalize_patch("\n".join(out))
+
+
 @dataclass
 class PatchCheck:
     ok: bool

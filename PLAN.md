@@ -2,7 +2,7 @@
 
 Companion to [SPEC.md](SPEC.md). One phase at a time: explain the plan, build it with tests, then add an entry to [docs.md](docs.md). Tick tasks as they land.
 
-**Current phase:** Phase 3 — Validation: built and tested; real sandbox demo and eval waiting for the owner's approval
+**Current phase:** Phase 3 — Validation: complete. Next: plan Phase 4 (GitHub integration and PR creation)
 
 ---
 
@@ -214,7 +214,7 @@ No new Python dependencies (`docker` is already installed).
 - [x] Retry API + reaper + beat
 - [x] Compose / CI updates
 - [x] Whole-workflow tests
-- [ ] Demo + eval with sandbox (real OpenAI calls; waiting for the owner's approval)
+- [x] Demo + eval with sandbox (real OpenAI calls, approved 2026-12-20): demo validated; eval 8/8 diagnosis, 5/7 validated; two patch-format fixes made after it
 - [x] docs.md entry
 
 **Done when:** (a) all tests pass, including the Docker-marked ones in CI; (b) on the demo repo, the agent's patch is validated in the sandbox (`passed`, tests green) and the investigation shows it; (c) a deliberately bad patch ends in `unable_to_fix` after 3 attempts with each attempt's sandbox output stored; (d) every escape test is contained.

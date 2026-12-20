@@ -130,3 +130,54 @@ def test_normalize_handles_multiple_hunks_and_new_files() -> None:
     assert "@@ -1,3 +1,3 @@" in out
     assert "@@ -10,1 +10,2 @@" in out
     assert "@@ -0,0 +1,2 @@" in out
+
+
+# --- phantom blank context past end of file (seen in the real eval, 2026-12-20) ---
+
+PHANTOM_EOF = (
+    "--- a/ops.py\n+++ b/ops.py\n@@ -1,3 +1,3 @@\n"
+    "-def clamp(v, lo, hi)\n+def clamp(v, lo, hi):\n     return max(lo, min(v, hi))\n \n"
+)
+
+
+def _ws_with(tmp_path: Path, name: str, content: str) -> Workspace:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / name).write_text(content)
+    return Workspace(root)
+
+
+def test_trim_eof_context_drops_blank_context_past_end_of_file(tmp_path: Path) -> None:
+    from apps.agent_service.patching import git_apply, git_apply_check, trim_eof_context
+
+    ws = _ws_with(tmp_path, "ops.py", "def clamp(v, lo, hi)\n    return max(lo, min(v, hi))\n")
+    assert not git_apply(ws.root, PHANTOM_EOF).ok
+    fixed = trim_eof_context(ws, PHANTOM_EOF)
+    assert "@@ -1,2 +1,2 @@" in fixed
+    assert git_apply_check(ws, fixed).ok
+    assert git_apply(ws.root, fixed).ok
+    assert (ws.root / "ops.py").read_text().startswith("def clamp(v, lo, hi):\n")
+
+
+def test_trim_eof_context_keeps_blank_lines_that_exist(tmp_path: Path) -> None:
+    from apps.agent_service.patching import trim_eof_context
+
+    ws = _ws_with(tmp_path, "ops.py", "def clamp(v, lo, hi)\n    return max(lo, min(v, hi))\n\n")
+    assert trim_eof_context(ws, PHANTOM_EOF) == PHANTOM_EOF
+
+
+def test_trim_eof_context_never_drops_non_blank_context(tmp_path: Path) -> None:
+    from apps.agent_service.patching import trim_eof_context
+
+    patch = PHANTOM_EOF.replace(" \n", " # tail\n")
+    ws = _ws_with(tmp_path, "ops.py", "def clamp(v, lo, hi)\n    return max(lo, min(v, hi))\n")
+    assert trim_eof_context(ws, patch) == patch
+
+
+@pytest.mark.parametrize("target", ["missing.py", "../../etc/passwd", "/etc/passwd"])
+def test_trim_eof_context_leaves_unknown_or_unsafe_paths_alone(tmp_path: Path, target: str) -> None:
+    from apps.agent_service.patching import trim_eof_context
+
+    ws = _ws_with(tmp_path, "ops.py", "x\n")
+    patch = PHANTOM_EOF.replace("ops.py", target.lstrip("/"))
+    assert trim_eof_context(ws, patch) == patch
