@@ -12,19 +12,19 @@ repos:
     hooks:
       - id: ruff
         name: ruff check
-        entry: bash -c 'cd backend && uv run ruff check --fix .'
+        entry: bash -c 'cd backend && .venv/bin/ruff check --fix .'
         language: system
         types: [python]
         pass_filenames: false
       - id: ruff-format
         name: ruff format
-        entry: bash -c 'cd backend && uv run ruff format .'
+        entry: bash -c 'cd backend && .venv/bin/ruff format .'
         language: system
         types: [python]
         pass_filenames: false
       - id: mypy
         name: mypy
-        entry: bash -c 'cd backend && uv run mypy .'
+        entry: bash -c 'cd backend && .venv/bin/mypy .'
         language: system
         types: [python]
         pass_filenames: false
