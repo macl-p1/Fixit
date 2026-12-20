@@ -48,6 +48,10 @@ GitHub App install flow, repository listing, repository connection, webhook endp
 
 App permissions (least privilege): Actions read, Contents read/write, Pull requests read/write, Metadata read. Events: `workflow_run`, `installation`, `installation_repositories`.
 
+**Install flow (Phase 4):** `/api/github/install/` redirects to GitHub with a signed, single-use, session-bound `state`. On the callback, the `code` is exchanged for a one-time user token, and `GET /user/installations` must list the installation, so nobody can claim an installation they can't access. The App's "Request user authorization (OAuth) during installation" setting must be on. Only owners and admins install, connect or disconnect. Disconnecting is soft (`is_active = false`), so history is kept.
+
+**Webhooks (Phase 4):** the signature is checked on the raw body first; each `X-GitHub-Delivery` is recorded once (`WebhookDelivery`), so redeliveries do nothing. A failed `workflow_run.completed` on a connected repo queues `agent.start_from_webhook`, which re-checks the guards (§9) and creates the investigation. `installation` suspend/unsuspend/deleted and `installation_repositories` removed update the stored rows.
+
 ### 3.3 Investigation data
 Each investigation stores: repository, workflow run ID (+ attempt), workflow name, branch, commit SHA, failure logs (redacted), status and status history, structured root cause analysis, proposed patch(es), validation result, PR URL, agent execution metadata, and created/started/completed timestamps.
 
@@ -91,7 +95,14 @@ Requirements:
 - **The Docker socket is root-equivalent access to its host.** Only the sandbox worker mounts it; the API and agent worker never do. Treat the sandbox worker's host as privileged. Until execution moves to a dedicated hardened host, run only repositories you trust (your own, or a demo repo).
 
 ### 3.7 Pull requests
-On success: create branch `buildfix/<investigation-id>-<short-sha>`, commit, push, open a PR with the failure summary, root cause, fix explanation and test results. Never auto-merge, never push to existing branches.
+On success: create branch `buildfix/<investigation-id>-<short-sha>` (plus `-r<n>` on manual retries), commit, and open a PR with the failure summary, root cause, fix explanation and test results. Never auto-merge, never push to existing branches.
+
+**How (Phase 4):** the commit is built with GitHub's Git Data API on top of the failing commit:
+1. Create a tree with the patched files.
+2. Create a commit whose parent is the failing commit.
+3. Create the ref, then the PR.
+
+Nothing is pushed with git, and no token is written to disk. The PR's base is the branch that failed. It's idempotent: there's one `PullRequest` per investigation, and an existing `buildfix/` branch is reused only if it holds exactly our tree on top of the failing commit. The client refuses to create refs or PRs from any branch outside `buildfix/`. Model-written text in the PR body is redacted, `@`-mentions are neutralized, and the body is capped. A 403 from GitHub fails the investigation with "the GitHub App lacks write permission".
 
 On failure: record it and retry patch generation, up to **3 attempts** in total, then stop and show the failed validation output.
 
@@ -116,7 +127,7 @@ fetch_failure_logs → analyze_logs → retrieve_repository_context → identify
 Unhandled error in any node → finalize_investigation (failed)
 ```
 
-**Validation (Phase 3):** `apply_patch` applies the normalized patch to a copy of the workspace with plain `git apply`. `validate_patch` queues a sandbox job and pauses the graph (LangGraph `interrupt()`); the agent task ends. When the sandbox job stores its `SandboxRun` results, it re-queues the agent, which resumes from the checkpoint. `evaluate_validation` then decides: passed, retry with the test output as feedback, or `unable_to_fix` (baseline passed, dependencies wouldn't install, or attempts exhausted). Until Phase 4 adds PR creation, a validated fix leaves the investigation in `validating` with its fix marked `passed`.
+**Validation (Phase 3):** `apply_patch` applies the normalized patch to a copy of the workspace with plain `git apply`. `validate_patch` queues a sandbox job and pauses the graph (LangGraph `interrupt()`); the agent task ends. When the sandbox job stores its `SandboxRun` results, it re-queues the agent, which resumes from the checkpoint. `evaluate_validation` then decides: passed, retry with the test output as feedback, or `unable_to_fix` (baseline passed, dependencies wouldn't install, or attempts exhausted). A passed validation continues to `create_pull_request` (Phase 4), which moves the investigation to `creating_pr`, then `completed`.
 
 **Interim (Phase 2, superseded by Phase 3):** there's no sandbox yet, so the graph stops after a patch passes the patch rules and `git apply --check`. The investigation is left in `validating` with the reason "patch ready; awaiting sandbox validation". Retries in Phase 2 cover only patches that are rejected or don't apply. Phase 3 adds the validation nodes after this point.
 
@@ -162,6 +173,7 @@ backend/apps/
 | ProposedFix | investigation, run_number, attempt_number, patch (unified diff, normalized hunk counts), explanation, files_changed, validation_status, validation_output, exit_code, created_at | unique (investigation, run_number, attempt_number), so a manual retry keeps earlier attempts |
 | SandboxRun (Phase 3) | investigation, proposed_fix (null for baseline), attempt_number, kind (baseline/patched), command, install_command, phase reached, exit_code, timed_out, output_tail (redacted), junit summary, image, duration_ms, created_at, finished_at | unique (investigation, attempt_number, kind) |
 | PullRequest | investigation, proposed_fix, number, url, branch_name, base_branch, status, created_at | one per investigation |
+| WebhookDelivery (Phase 4) | delivery_id, event, action, outcome, received_at | delivery_id unique: redeliveries are no-ops |
 | AgentExecution | investigation, node_name, attempt_number, status, input_summary, output_summary, error, token_usage, started_at, finished_at, duration_ms | — |
 
 Users see only data from organizations they belong to. Every signup creates a personal organization.
@@ -186,6 +198,7 @@ Base path `/api/`. Session-cookie auth with CSRF. Lists are paginated; inputs va
 | GET | `/api/dashboard/` | 1 |
 | POST | `/api/investigations/{id}/retry/` (only from `failed`/`unable_to_fix`; resets to `pending`, new `run_number`, keeps history) | 3 |
 | GET | `/api/github/install/`, `/api/github/callback/` | 4 |
+| GET | `/api/github/installations/`, `/api/github/installations/{id}/repositories/` (repos the App can see, with a `connected` flag) | 4 |
 | POST | `/api/repositories/connect/` | 4 |
 | DELETE | `/api/repositories/{id}/` | 4 |
 | POST | `/api/webhooks/github/` | 4 |

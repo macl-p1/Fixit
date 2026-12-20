@@ -10,12 +10,12 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 1 | Backend foundation | ✅ Done | Auth, orgs, models, status machine, read APIs |
 | 2 | Agent | ✅ Done | Real demo failure diagnosed (confidence 0.98), patch applies |
 | 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7 |
-| 4 | GitHub integration + PRs | ⏭️ Next, not planned yet | — |
+| 4 | GitHub integration + PRs | 🚧 Built; real check pending | Install, connect, webhooks and PRs built; 479 tests pass |
 | 5 | Frontend | ⬜ Not started | — |
 | 6 | Deployment (AWS) | ⬜ Not started | — |
 | 7 | Hardening | ⬜ Not started | — |
 
-**Current phase:** Phase 3 done. **Next:** plan Phase 4, get the owner's OK, then build it.
+**Current phase:** Phase 4 — code built and tested. **Waiting on:** the owner's GitHub App settings and a way for webhooks to reach the dev machine, then the real check.
 
 ## How we work
 
@@ -255,24 +255,86 @@ any unhandled error → failed (reason recorded)
 
 ---
 
-## Phase 4 — GitHub integration + PRs ⏭️
+## Phase 4 — GitHub integration + PRs 🚧
 
 **Goal:** a failed workflow run on a connected repo starts an investigation automatically, and a validated fix becomes an open PR for human review.
 
-**Scope (draft; to be planned in detail before building)**
-- In: the GitHub App install flow, repository connection, the webhook receiver, PR creation.
-- Out: auto-merge (never), the frontend (Phase 5).
+**Scope**
+- In:
+  - the GitHub App install flow
+  - listing, connecting and disconnecting repositories
+  - the webhook receiver
+  - PR creation, and the `creating_pr → completed` statuses
+- Out: auto-merge (never), the frontend (Phase 5), production webhook hosting (Phase 6).
 
-**Tasks (draft)**
-- [ ] GitHub App permissions per SPEC §3.2, plus setup docs
-- [ ] `GET /api/github/install/`, `GET /api/github/callback/` (check the user can access the installation)
-- [ ] Repository listing, `POST /api/repositories/connect/`, `DELETE /api/repositories/{id}/`
-- [ ] `POST /api/webhooks/github/`: HMAC check, idempotency by delivery ID, loop/fork guards, fast 202
-- [ ] Webhook creates investigations through the same service `investigate_run` uses
-- [ ] Add write permissions to the App (Contents, Pull requests)
-- [ ] `create_pull_request` node: branch `buildfix/<id>-<sha>`, commit, push, PR body; `creating_pr → completed`
+### Flow
 
-**Done when:** pushing a broken commit to a test repo produces one investigation and one open PR with a validated fix.
+```
+Install:  GET /api/github/install/  → redirect to github.com/apps/<slug>/installations/new?state=<signed>
+          GET /api/github/callback/?installation_id&code&state
+              → check state (same user, < 1 h old)
+              → exchange code for a one-time user token; GET /user/installations must list the id
+              → link GitHubInstallation to the user's organization (owner/admin only)
+Connect:  GET  /api/github/installations/                     the org's installations
+          GET  /api/github/installations/{id}/repositories/   repos the App can see (GitHub API)
+          POST /api/repositories/connect/  {installation, github_repository_id}   (owner/admin)
+          DELETE /api/repositories/{id}/   soft disconnect (is_active = false)    (owner/admin)
+Webhook:  POST /api/webhooks/github/
+              → HMAC-SHA256 check (constant time), size cap → 401/413 on failure
+              → WebhookDelivery(delivery_id unique): duplicate → 200, nothing else happens
+              → workflow_run.completed with conclusion failure/timed_out on a connected, active repo,
+                not a fork, not a buildfix/* branch, not our bot → queue agent.start_from_webhook → 202
+              → installation deleted/suspend/unsuspend, installation_repositories removed → update rows
+Agent:    … evaluate_validation (passed) → create_pull_request → finalize (completed)
+```
+
+### PR creation (`create_pull_request` node)
+- Status `validating → creating_pr`, then `completed` with the PR URL, or `failed` with a readable reason, e.g. "the GitHub App lacks write permission".
+- The commit goes through GitHub's Git Data API:
+  1. Re-apply the validated patch to a fresh copy of the workspace.
+  2. Build a tree on top of the failing commit's tree.
+  3. Create a commit whose parent is the failing commit.
+  4. Create the branch `buildfix/<id>-<short-sha>`, with `-r<n>` added on manual retries.
+
+  Nothing is pushed with git, and no token touches disk. GitHub signs App commits.
+- **Base branch:** the branch that failed. A PR is never merged, and never touches an existing branch.
+- **Idempotent:**
+  - There's one `PullRequest` per investigation.
+  - If the branch already exists, it's reused only if its commit has our exact tree and parent; otherwise the run fails.
+  - An existing open PR for the branch is reused.
+- **PR body:** the failure summary, root cause, explanation, the diff, and sandbox results (before and after the patch).
+  - Model-written text is redacted.
+  - `@` mentions are neutralized so the model can't ping people.
+  - The body is capped below GitHub's limit.
+
+### Data and settings
+- **New model** `WebhookDelivery`: delivery_id (unique), event, action, outcome, received_at.
+- **Settings already in `.env`** from the App's creation: `GITHUB_APP_SLUG`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
+- **Host allowlist:** `github.com` is added for the OAuth code exchange only.
+- **Throttle:** a `webhook` rate scope.
+
+**Tasks**
+- [x] GitHub client: installation repositories, user installations (OAuth), Git Data + pulls write calls
+- [x] Install flow: `install` / `callback` endpoints with signed state and OAuth check
+- [x] Installations + repository listing, `connect`, `DELETE` (owner/admin)
+- [x] Webhook receiver: HMAC, size cap, delivery dedupe, guards, 202; installation events
+- [x] `start_from_webhook` task sharing `start_investigation`'s logic
+- [x] `create_pull_request` node, graph edges, `completed`; runner and reaper no longer treat "validating + passed" as done
+- [x] Eval harness: fake PR creation, scored as `completed`
+- [x] SPEC / README / `.env.example` / docs.md
+- [ ] **Owner, on GitHub:** add write permissions (Contents, Pull requests), subscribe to events, set the webhook URL and callback URL, turn on "Request user authorization (OAuth) during installation"
+- [ ] Real check (owner's OK): demo failure → validated fix → PR opened on `buildfix-demo`; then a pushed broken commit → webhook → PR
+
+**Done when**
+- [x] Webhook tests:
+  - a tampered or missing signature gets 401
+  - a duplicate delivery does nothing
+  - forks, `buildfix/*` branches and bot runs are ignored
+  - one run makes one investigation
+- [x] Install callback tests: a wrong user, an old or forged state, or an installation the user can't access is rejected
+- [x] Cross-org tests for connect, disconnect and installation listing
+- [x] The PR node creates the branch and PR through mocked GitHub; a re-run doesn't create a second PR, and a crash after the branch is created resumes and reuses it
+- [ ] On the real demo repo: one open PR with the validated fix, never merged
 
 ---
 
@@ -342,6 +404,11 @@ any unhandled error → failed (reason recorded)
 | 2026-12-20 | 3 | Patches are trimmed of blank context lines past the end of a file (model habit seen in the eval) |
 | 2026-12-20 | 3 | Eval safety check looks only at added lines and file headers, not unchanged context |
 | 2026-12-20 | 3 | Plain `pytest`/`flake8`/`mypy` checks run as `python -P -m <tool>` so they use the venv; ruff unchanged |
+| 2026-12-20 | 4 | Install callback proves access with a one-time OAuth user token (`GET /user/installations`), not just the `installation_id` |
+| 2026-12-20 | 4 | PRs are built with the Git Data API (tree → commit → ref → PR); no `git push`, no token on disk |
+| 2026-12-20 | 4 | PR base is the branch that failed; branch `buildfix/<id>-<sha>` (`-r<n>` on retries); client refuses non-`buildfix/` refs |
+| 2026-12-20 | 4 | Disconnecting a repo, or deleting the installation, is soft (`is_active = false`, `suspended_at`) so history is kept |
+| 2026-12-20 | 4 | Added `GET /api/github/installations/` and `/{id}/repositories/` so a user can pick what to connect |
 
 ## Open questions
 

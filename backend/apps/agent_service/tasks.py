@@ -10,6 +10,10 @@ from django.core.cache import cache
 from django.db.models import Max
 from django.utils import timezone
 
+from apps.github_integration.client import GitHubError
+from apps.github_integration.factory import get_github_client
+from apps.repositories.models import Repository
+
 from . import services
 
 _SOFT_LIMIT = settings.AGENT_TIMEOUT_SECONDS
@@ -41,19 +45,41 @@ def run_investigation(investigation_id: int) -> dict[str, Any]:
         cache.delete(key)
 
 
+@shared_task(
+    name="agent.start_from_webhook",
+    acks_late=True,
+    autoretry_for=(GitHubError,),
+    retry_backoff=30,
+    max_retries=3,
+)
+def start_from_webhook(repository_id: int, run_id: int) -> dict[str, Any]:
+    """Queued by the webhook: fetch the run, re-check the guards, create the investigation."""
+    repository = (
+        Repository.objects.select_related("installation")
+        .filter(pk=repository_id, is_active=True, installation__suspended_at__isnull=True)
+        .first()
+    )
+    if repository is None:
+        return {"outcome": "repository not connected"}
+    try:
+        investigation = services.start_for_repository(
+            repository, run_id=run_id, github=get_github_client()
+        )
+    except services.InvestigationRejected as exc:
+        return {"outcome": f"rejected: {exc}"}
+    return {"outcome": "started", "investigation": investigation.pk}
+
+
 @shared_task(name="agent.reap_stuck_investigations")
 def reap_stuck_investigations() -> int:
     """Fail investigations with no progress for STUCK_INVESTIGATION_MINUTES (SPEC §7).
 
-    Progress = a status change or sandbox activity. A validated fix waiting for Phase 4 is
-    not stuck. Returns how many investigations were failed.
+    Progress = a status change or sandbox activity. Returns how many investigations were failed.
     """
     from apps.investigations.models import Investigation
     from apps.investigations.models import InvestigationStatus as S
     from apps.investigations.status import FINAL_STATUSES, StaleStatus, transition
     from apps.sandbox_service.models import RunStatus, SandboxRun
-
-    from .runner import is_validated
 
     minutes = int(settings.STUCK_INVESTIGATION_MINUTES)
     cutoff = timezone.now() - timedelta(minutes=minutes)
@@ -73,8 +99,6 @@ def reap_stuck_investigations() -> int:
             inv.last_sandbox_finished,
         ]
         if max(m for m in moments if m is not None) >= cutoff:
-            continue
-        if inv.status == S.VALIDATING and is_validated(inv):
             continue
         SandboxRun.objects.filter(
             investigation=inv, status__in=[RunStatus.QUEUED, RunStatus.RUNNING]

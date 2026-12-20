@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 from django.conf import settings
 
-from apps.github_integration.client import Job, WorkflowRun
+from apps.github_integration.client import CommitInfo, Job, PullInfo, WorkflowRun
 from apps.investigations.models import Investigation
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import transition
@@ -30,6 +30,24 @@ class GitHubAPI(Protocol):
     def list_failed_jobs(self, installation_id: int, full_name: str, run_id: int) -> list[Job]: ...
     def download_job_log(self, installation_id: int, full_name: str, job_id: int) -> str: ...
     def download_tarball(self, installation_id: int, full_name: str, sha: str) -> bytes: ...
+    # Phase 4: opening the pull request
+    def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo: ...
+    def create_tree(
+        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+    ) -> str: ...
+    def create_commit(
+        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+    ) -> str: ...
+    def create_ref(
+        self, installation_id: int, full_name: str, *, branch: str, sha: str
+    ) -> None: ...
+    def get_ref_sha(self, installation_id: int, full_name: str, branch: str) -> str | None: ...
+    def create_pull(
+        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+    ) -> PullInfo: ...
+    def find_open_pull(
+        self, installation_id: int, full_name: str, branch: str
+    ) -> PullInfo | None: ...
 
 
 @dataclass

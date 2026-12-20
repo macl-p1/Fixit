@@ -13,15 +13,16 @@ backend/                    Django project (uv-managed, Python 3.12)
     core/                   health endpoint, pagination, smoke tasks
     accounts/               email-login User, auth API (csrf/register/login/logout/me)
     organizations/          Organization, OrganizationMember, scoping helpers (scoping.py, services.py)
-    github_integration/     GitHubInstallation; App client (client.py, Phase 2); install flow,
-                            webhooks (Phase 4)
+    github_integration/     GitHubInstallation, WebhookDelivery; App client (client.py); install
+                            flow + repo connect (services.py); webhook handling (webhooks.py)
     repositories/           Repository + API
     investigations/         Investigation, StatusChange, ProposedFix, AgentExecution,
                             status machine (status.py), API, dashboard
     pull_requests/          PullRequest + API
     agent_service/          LangGraph agent (Phase 2): llm/, nodes/, prompts/, graph.py, state.py,
                             schemas.py, redact.py, log_parser.py, workspace.py, tools.py,
-                            patching.py, tasks.py, management/commands/investigate_run.py
+                            patching.py, pull_requests.py (PR from a validated fix), tasks.py,
+                            management/commands/investigate_run.py
     sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
                             install.py, tasks.py, SandboxRun model
   tests/                    pytest suite + factories.py

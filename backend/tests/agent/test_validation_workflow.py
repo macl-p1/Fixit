@@ -123,13 +123,15 @@ def test_validated_fix(investigation: Investigation, github: FakeGitHub) -> None
     )
 
     investigation.refresh_from_db()
-    assert investigation.status == S.VALIDATING
-    assert investigation.status_reason.startswith("Validated: the check passes in the sandbox")
+    assert investigation.status == S.COMPLETED  # Phase 4: a validated fix becomes a PR
+    assert investigation.status_reason.startswith("Pull request opened: ")
     assert history(investigation) == [
         "fetching_logs",
         "analyzing",
         "generating_patch",
         "validating",
+        "creating_pr",
+        "completed",
     ]
     fix = ProposedFix.objects.get(investigation=investigation)
     assert fix.validation_status == ValidationStatus.PASSED and fix.exit_code == 0
@@ -161,7 +163,7 @@ def test_failed_validation_is_retried_with_the_test_output(
     run(investigation, llm, github, InlineSandbox(executor))
 
     investigation.refresh_from_db()
-    assert investigation.status == S.VALIDATING and investigation.retry_count == 1
+    assert investigation.status == S.COMPLETED and investigation.retry_count == 1
     fixes = list(ProposedFix.objects.filter(investigation=investigation).order_by("attempt_number"))
     assert [f.validation_status for f in fixes] == [
         ValidationStatus.FAILED,
@@ -174,7 +176,13 @@ def test_failed_validation_is_retried_with_the_test_output(
         .values_list("attempt_number", "kind")
     )
     assert kinds == [(1, "baseline"), (1, "patched"), (2, "patched")]  # baseline only once
-    assert history(investigation)[-3:] == ["retrying", "generating_patch", "validating"]
+    assert history(investigation)[-5:] == [
+        "retrying",
+        "generating_patch",
+        "validating",
+        "creating_pr",
+        "completed",
+    ]
 
 
 def test_three_failed_validations_end_as_unable_to_fix(
@@ -260,7 +268,7 @@ def test_patch_that_does_not_apply_is_retried_before_the_sandbox(
         InlineSandbox(executor),
     )
     investigation.refresh_from_db()
-    assert investigation.status == S.VALIDATING and investigation.retry_count == 1
+    assert investigation.status == S.COMPLETED and investigation.retry_count == 1
     assert len([j for j in executor.jobs if j.label.endswith("patched")]) == 1
 
 
@@ -287,7 +295,7 @@ def test_pauses_for_the_sandbox_and_resumes(
     investigation.refresh_from_db()
     fix = ProposedFix.objects.get(investigation=investigation)
     assert fix.validation_status == ValidationStatus.PASSED
-    assert investigation.status_reason.startswith("Validated")
+    assert investigation.status == S.COMPLETED
     assert len(llm.calls) == 4  # nothing was re-asked of the model
 
     run(investigation, FakeLLMClient([]), github, sandbox)  # done: a further wake-up is a no-op

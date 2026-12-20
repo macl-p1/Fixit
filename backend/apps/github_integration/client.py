@@ -22,7 +22,9 @@ API = "https://api.github.com"
 API_VERSION = "2022-11-28"
 USER_AGENT = "buildfix-ai"
 
-_EXACT_HOSTS = {"api.github.com", "codeload.github.com"}
+_EXACT_HOSTS = {"api.github.com", "codeload.github.com", "github.com"}
+OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"  # noqa: S105 - a URL
+BOT_BRANCH_PREFIX = "buildfix/"
 _HOST_SUFFIXES = (
     ".actions.githubusercontent.com",
     ".githubusercontent.com",
@@ -43,6 +45,10 @@ class GitHubError(Exception):
 
 class GitHubNotFound(GitHubError):
     """404/410: missing, inaccessible, or (for logs) expired."""
+
+
+class RefExists(GitHubError):
+    """422 when creating a branch that already exists."""
 
 
 @dataclass(frozen=True)
@@ -75,6 +81,19 @@ class WorkflowRun:
 
 
 @dataclass(frozen=True)
+class CommitInfo:
+    sha: str
+    tree_sha: str
+    parents: list[str]
+
+
+@dataclass(frozen=True)
+class PullInfo:
+    number: int
+    url: str
+
+
+@dataclass(frozen=True)
 class Job:
     id: int
     name: str
@@ -85,6 +104,19 @@ def host_allowed(url: str) -> bool:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     return parts.scheme == "https" and (host in _EXACT_HOSTS or host.endswith(_HOST_SUFFIXES))
+
+
+def _check_sha(sha: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        raise ValueError(f"invalid commit SHA: {sha!r}")
+    return sha
+
+
+def _check_bot_branch(branch: str) -> str:
+    """BuildFix only ever creates or opens PRs from its own ``buildfix/...`` branches."""
+    if not re.fullmatch(r"buildfix/[A-Za-z0-9._-]+", branch):
+        raise ValueError(f"refusing branch outside buildfix/: {branch!r}")
+    return branch
 
 
 def _check_repo(full_name: str) -> str:
@@ -155,11 +187,15 @@ class GitHubClient:
         http: httpx.Client | None = None,
         max_log_bytes: int = DEFAULT_MAX_LOG_BYTES,
         max_tarball_bytes: int = DEFAULT_MAX_TARBALL_BYTES,
+        oauth_client_id: str = "",
+        oauth_client_secret: str = "",
     ) -> None:
         self.auth = auth
         self.http = http or httpx.Client(timeout=60)
         self.max_log_bytes = max_log_bytes
         self.max_tarball_bytes = max_tarball_bytes
+        self._oauth_client_id = oauth_client_id
+        self._oauth_client_secret = oauth_client_secret
 
     # -- metadata -----------------------------------------------------------------------------
 
@@ -218,6 +254,147 @@ class GitHubClient:
             pages += 1
         return jobs
 
+    def get_installation(self, installation_id: int) -> InstallationInfo:
+        body = self._get_json(f"/app/installations/{int(installation_id)}", self.auth.app_jwt())
+        account = body.get("account") or {}
+        return InstallationInfo(
+            int(body["id"]), str(account.get("login", "")), str(account.get("type", ""))
+        )
+
+    def list_installation_repositories(self, installation_id: int) -> list[RepositoryInfo]:
+        items = self._paginate(
+            f"{API}/installation/repositories?per_page=100",
+            self._token(installation_id),
+            "repositories",
+        )
+        return [
+            RepositoryInfo(
+                int(r["id"]), str(r["name"]), str(r["full_name"]), str(r["default_branch"])
+            )
+            for r in items
+        ]
+
+    # -- OAuth (install callback: does this user really have access?) --------------------------
+
+    def exchange_oauth_code(self, code: str) -> str:
+        """Trade the install callback's ``code`` for a user token. Used once, never stored."""
+        if not (self._oauth_client_id and self._oauth_client_secret):
+            raise GitHubError("GitHub App OAuth client ID/secret are not configured")
+        if not host_allowed(OAUTH_TOKEN_URL):
+            raise GitHubError("host not allowed: github.com")
+        response = self.http.post(
+            OAUTH_TOKEN_URL,
+            data={
+                "client_id": self._oauth_client_id,
+                "client_secret": self._oauth_client_secret,
+                "code": code,
+            },
+            headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+            follow_redirects=False,
+            timeout=30,
+        )
+        _raise_for_status(response, "exchanging the OAuth code")
+        body = response.json()
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if not token:
+            error = str(body.get("error", "unknown")) if isinstance(body, dict) else "unknown"
+            raise GitHubError(f"GitHub OAuth code exchange failed: {error[:80]}")
+        return str(token)
+
+    def user_installation_ids(self, user_token: str) -> set[int]:
+        items = self._paginate(
+            f"{API}/user/installations?per_page=100", user_token, "installations"
+        )
+        return {int(i["id"]) for i in items}
+
+    # -- Git Data and pull requests (write; Phase 4) -------------------------------------------
+
+    def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo:
+        body = self._get_json(
+            f"/repos/{_check_repo(full_name)}/git/commits/{_check_sha(sha)}",
+            self._token(installation_id),
+        )
+        return CommitInfo(
+            str(body["sha"]),
+            str(body["tree"]["sha"]),
+            [str(p["sha"]) for p in body.get("parents", [])],
+        )
+
+    def create_tree(
+        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+    ) -> str:
+        body = self._post_json(
+            f"{API}/repos/{_check_repo(full_name)}/git/trees",
+            self._token(installation_id),
+            {"base_tree": base_tree, "tree": entries},
+        )
+        return str(body["sha"])
+
+    def create_commit(
+        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+    ) -> str:
+        body = self._post_json(
+            f"{API}/repos/{_check_repo(full_name)}/git/commits",
+            self._token(installation_id),
+            {"message": message, "tree": tree, "parents": parents},
+        )
+        return str(body["sha"])
+
+    def create_ref(self, installation_id: int, full_name: str, *, branch: str, sha: str) -> None:
+        """Create ``refs/heads/<branch>``. Only BuildFix's own ``buildfix/`` branches."""
+        _check_bot_branch(branch)
+        try:
+            self._post_json(
+                f"{API}/repos/{_check_repo(full_name)}/git/refs",
+                self._token(installation_id),
+                {"ref": f"refs/heads/{branch}", "sha": sha},
+            )
+        except GitHubError as exc:
+            if exc.status == 422 and "already exists" in str(exc):
+                raise RefExists(str(exc), 422) from exc
+            raise
+
+    def get_ref_sha(self, installation_id: int, full_name: str, branch: str) -> str | None:
+        _check_bot_branch(branch)
+        try:
+            body = self._get_json(
+                f"/repos/{_check_repo(full_name)}/git/ref/heads/{branch}",
+                self._token(installation_id),
+            )
+        except GitHubNotFound:
+            return None
+        return str(body["object"]["sha"])
+
+    def create_pull(
+        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+    ) -> PullInfo:
+        _check_bot_branch(head)
+        data = self._post_json(
+            f"{API}/repos/{_check_repo(full_name)}/pulls",
+            self._token(installation_id),
+            {
+                "title": title,
+                "head": head,
+                "base": base,
+                "body": body,
+                "maintainer_can_modify": True,
+            },
+        )
+        return PullInfo(int(data["number"]), str(data["html_url"]))
+
+    def find_open_pull(self, installation_id: int, full_name: str, branch: str) -> PullInfo | None:
+        _check_bot_branch(branch)
+        owner = _check_repo(full_name).split("/")[0]
+        response = self._request(
+            f"{API}/repos/{full_name}/pulls?head={owner}:{branch}&state=open&per_page=5",
+            self._token(installation_id),
+        )
+        _raise_for_status(response, "listing pull requests")
+        pulls = response.json()
+        if not isinstance(pulls, list) or not pulls:
+            return None
+        return PullInfo(int(pulls[0]["number"]), str(pulls[0]["html_url"]))
+
     # -- downloads ----------------------------------------------------------------------------
 
     def download_job_log(self, installation_id: int, full_name: str, job_id: int) -> str:
@@ -248,6 +425,33 @@ class GitHubClient:
         if not host_allowed(url):
             raise GitHubError(f"host not allowed: {urlsplit(url).hostname}")
         return self.http.get(url, headers=_headers(token), follow_redirects=False, timeout=60)
+
+    def _paginate(
+        self, url: str, token: str, key: str, max_pages: int = 10
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        next_url: str | None = url
+        pages = 0
+        while next_url and pages < max_pages:
+            response = self._request(next_url, token)
+            _raise_for_status(response, "listing")
+            items.extend(response.json().get(key, []))
+            match = _LINK_NEXT.search(response.headers.get("Link", ""))
+            next_url = match.group(1) if match else None
+            pages += 1
+        return items
+
+    def _post_json(self, url: str, token: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not host_allowed(url):
+            raise GitHubError(f"host not allowed: {urlsplit(url).hostname}")
+        response = self.http.post(
+            url, json=payload, headers=_headers(token), follow_redirects=False, timeout=60
+        )
+        _raise_for_status(response, f"POST {urlsplit(url).path}")
+        body = response.json()
+        if not isinstance(body, dict):
+            raise GitHubError(f"unexpected response for POST {urlsplit(url).path}")
+        return body
 
     def _get_json(self, path: str, token: str) -> dict[str, Any]:
         response = self._request(f"{API}{path}", token)

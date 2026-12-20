@@ -177,11 +177,12 @@ def test_reaper_counts_sandbox_activity_as_progress_and_errors_dead_runs() -> No
 
 
 @override_settings(STUCK_INVESTIGATION_MINUTES=30)
-def test_reaper_leaves_validated_fixes_alone() -> None:
+def test_reaper_also_fails_a_validated_fix_that_never_got_its_pr() -> None:
+    # Phase 3 parked validated fixes in `validating`; since Phase 4 they move on to a PR.
     inv = InvestigationFactory(status=S.VALIDATING)
     ProposedFixFactory(investigation=inv, validation_status=ValidationStatus.PASSED)
     age(inv, 600)
-    assert agent_tasks.reap_stuck_investigations.delay().get() == 0
+    assert agent_tasks.reap_stuck_investigations.delay().get() == 1
 
 
 def test_beat_schedules_the_reaper() -> None:

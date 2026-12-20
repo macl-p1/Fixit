@@ -29,4 +29,6 @@ def get_github_client() -> GitHubClient:
         http=http,
         max_log_bytes=settings.AGENT_MAX_LOG_BYTES,
         max_tarball_bytes=settings.AGENT_MAX_TARBALL_BYTES,
+        oauth_client_id=str(settings.GITHUB_CLIENT_ID),
+        oauth_client_secret=str(settings.GITHUB_CLIENT_SECRET),
     )

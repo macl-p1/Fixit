@@ -28,6 +28,7 @@ from .nodes.context import retrieve_repository_context
 from .nodes.fetch_logs import fetch_failure_logs
 from .nodes.finalize import finalize_investigation
 from .nodes.patch import generate_patch, retry_patch
+from .nodes.pull_request import create_pull_request
 from .nodes.root_cause import identify_root_cause
 from .nodes.validate import apply_patch, evaluate_validation, validate_patch
 from .redact import redact
@@ -120,7 +121,9 @@ def _after_apply(state: AgentState) -> str:
 
 
 def _after_evaluate(state: AgentState) -> str:
-    return "finalize_investigation" if state.get("final_status") else "retry_patch"
+    if state.get("final_status"):
+        return "finalize_investigation"
+    return "create_pull_request" if state.get("validated") else "retry_patch"
 
 
 def build_graph(
@@ -140,6 +143,7 @@ def build_graph(
         ("validate_patch", validate_patch),
         ("evaluate_validation", evaluate_validation),
         ("retry_patch", retry_patch),
+        ("create_pull_request", create_pull_request),
         ("finalize_investigation", finalize_investigation),
     ]
     for name, fn in steps:
@@ -169,8 +173,11 @@ def build_graph(
         ["evaluate_validation", "finalize_investigation"],
     )
     graph.add_conditional_edges(
-        "evaluate_validation", _after_evaluate, ["retry_patch", "finalize_investigation"]
+        "evaluate_validation",
+        _after_evaluate,
+        ["create_pull_request", "retry_patch", "finalize_investigation"],
     )
+    graph.add_edge("create_pull_request", "finalize_investigation")
     graph.add_conditional_edges(
         "retry_patch", _next("generate_patch"), ["generate_patch", "finalize_investigation"]
     )

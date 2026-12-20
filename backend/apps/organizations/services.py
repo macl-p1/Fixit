@@ -20,6 +20,18 @@ def create_organization(*, name: str, owner: User) -> Organization:
     return org
 
 
+ADMIN_ROLES = (Role.OWNER, Role.ADMIN)
+
+
+def is_org_admin(user: AbstractBaseUser | AnonymousUser, organization_id: int) -> bool:
+    """Owners and admins may install the App and connect or disconnect repositories."""
+    if not user.is_authenticated:
+        return False
+    return OrganizationMember.objects.filter(
+        organization_id=organization_id, user_id=user.pk, role__in=ADMIN_ROLES
+    ).exists()
+
+
 def organization_ids_for(user: AbstractBaseUser | AnonymousUser) -> models.QuerySet[Organization]:
     """IDs of every organization the user belongs to (empty for anonymous users)."""
     if not user.is_authenticated:

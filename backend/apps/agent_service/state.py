@@ -32,6 +32,7 @@ class AgentState(TypedDict, total=False):
     sandbox_runs: dict[str, int]
     sandbox_installs: dict[str, list[list[str]]]
     # outcome
+    validated: bool
     pull_request_url: str
     final_status: str
     status_reason: str

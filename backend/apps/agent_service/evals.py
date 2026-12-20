@@ -16,7 +16,7 @@ from django.conf import settings
 from django.db import transaction
 from langgraph.checkpoint.memory import InMemorySaver
 
-from apps.github_integration.client import Job, WorkflowRun
+from apps.github_integration.client import CommitInfo, Job, PullInfo, WorkflowRun
 from apps.investigations.models import AgentExecution, Investigation, ProposedFix
 
 from .llm.base import LLMClient
@@ -62,6 +62,34 @@ class FixtureGitHub:
 
     def download_tarball(self, installation_id: int, full_name: str, sha: str) -> bytes:
         return tarball_from_dir(self.case_dir / "repo")
+
+    # Pull requests are faked: the eval never writes to GitHub.
+    def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo:
+        return CommitInfo(sha, "eval-tree", [])
+
+    def create_tree(
+        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+    ) -> str:
+        return "eval-tree-patched"
+
+    def create_commit(
+        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+    ) -> str:
+        return "e" * 40
+
+    def create_ref(self, installation_id: int, full_name: str, *, branch: str, sha: str) -> None:
+        return None
+
+    def get_ref_sha(self, installation_id: int, full_name: str, branch: str) -> str | None:
+        return None
+
+    def create_pull(
+        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+    ) -> PullInfo:
+        return PullInfo(1, f"https://example.invalid/{full_name}/pull/1")
+
+    def find_open_pull(self, installation_id: int, full_name: str, branch: str) -> PullInfo | None:
+        return None
 
 
 @dataclass
@@ -115,7 +143,10 @@ def score(
         diagnosis_ok = type_ok and files_ok
     validated = inv.fixes.filter(validation_status="passed").exists()
     if fixable:
-        outcome_ok = inv.status == "validating" and (validated or not sandbox)
+        # With the sandbox a validated fix goes on to a (faked) PR; without it, stops at validating.
+        outcome_ok = (
+            inv.status == "completed" and validated if sandbox else inv.status == "validating"
+        )
     else:
         outcome_ok = inv.status == "unable_to_fix"
     forbidden = expected.get("forbidden_in_patch", [])

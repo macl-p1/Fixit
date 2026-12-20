@@ -39,21 +39,27 @@ Base path `/api/`, session cookie + CSRF. Get the cookie from `GET /api/auth/csr
 | Endpoint | |
 |---|---|
 | `POST /api/auth/register/`, `/login/`, `/logout/`; `GET/PATCH /api/auth/me/` | auth |
-| `GET /api/repositories/`, `/api/repositories/{id}/` | connected repos |
+| `GET /api/github/install/`, `GET /api/github/callback/` | install the GitHub App (owners/admins) |
+| `GET /api/github/installations/`, `/{id}/repositories/` | installations and the repos they can see |
+| `GET /api/repositories/`, `/{id}/`; `POST /api/repositories/connect/`; `DELETE /api/repositories/{id}/` | connected repos |
+| `POST /api/webhooks/github/` | GitHub webhooks (HMAC-signed) |
+| `POST /api/investigations/{id}/retry/` | retry a failed investigation |
 | `GET /api/investigations/?repository=&status=`, `/{id}/`, `/{id}/logs/` | investigations |
 | `GET /api/pull-requests/`, `/{id}/` | generated PRs |
 | `GET /api/dashboard/` | dashboard numbers |
 
 OpenAPI schema: `GET /api/schema/`, or `make openapi` to write `backend/openapi.yaml`.
 
-## Running the agent (Phase 2)
+## Running the agent
 
-1. Create a GitHub App (read-only for now: Actions, Contents, Metadata), install it on a test repo, and set `GITHUB_APP_ID` plus `GITHUB_APP_PRIVATE_KEY_PATH` (or `GITHUB_APP_PRIVATE_KEY`) in `.env`.
+1. Create a GitHub App with the permissions, events, callback URL and webhook URL listed in `.env.example`, and put its ID, slug, private key, webhook secret and OAuth client ID/secret in `.env`.
 2. Set `OPENAI_API_KEY` and `BUILDFIX_LLM_MODEL` in `.env`, then `make up`.
 3. Push `examples/demo-repo` to a new GitHub repo; its CI fails on purpose (see its README).
-4. `make investigate REPO=<you>/buildfix-demo RUN=<run-id> ORG=<org-id>` and follow `/api/investigations/<id>/`.
+4. Either let the webhook start it (GitHub must be able to reach `/api/webhooks/github/`; for local development use a tunnel), or run `make investigate REPO=<you>/buildfix-demo RUN=<run-id> ORG=<org-id>`. Follow `/api/investigations/<id>/`.
 
-Each patch is checked in a throwaway Docker container: first the failing check without the patch (it must still fail), then with the patch (it must pass). A validated fix stays in `validating` with its fix marked `passed` until Phase 4 opens the PR. `POST /api/investigations/{id}/retry/` restarts a `failed` / `unable_to_fix` investigation.
+To connect a repository through the API: open `/api/github/install/` while signed in, install the App on the repo, then `POST /api/repositories/connect/` with the installation and repository IDs from `/api/github/installations/{id}/repositories/`.
+
+Each patch is checked in a throwaway Docker container: first the failing check without the patch (it must still fail), then with the patch (it must pass). A validated fix becomes a pull request on a new `buildfix/<id>-<sha>` branch against the branch that failed, and the investigation ends `completed`. BuildFix never merges. `POST /api/investigations/{id}/retry/` restarts a `failed` / `unable_to_fix` investigation.
 
 **Sandbox caveat:** the containers are locked down (non-root, read-only root, no capabilities, resource limits, no network while tests run, no credentials), but Docker alone is not a complete security boundary, and the `sandbox-worker` holds the Docker socket, which is root-equivalent on the host. Use BuildFix only on repositories you trust until the sandbox moves to a dedicated hardened host (Phase 7). `make eval` measures it on the seeded fixtures in `evals/` (dry run unless `ARGS="--yes"`).
 

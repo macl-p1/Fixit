@@ -4,6 +4,61 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 4 — GitHub integration + PRs (2026-12-20, code complete; real check pending)
+
+### What was done
+- **Install flow** (`apps/github_integration/services.py`, `views.py`):
+  - `GET /api/github/install/` redirects to GitHub with a signed state. It's tied to the session, used once, and valid for an hour.
+  - `GET /api/github/callback/` checks that state, then proves the user can access the installation: GitHub's `code` is exchanged for a one-time user token, and `GET /user/installations` must list the installation ID.
+  - Only owners and admins can install. An installation that's already linked to another organization is refused (409).
+- **Repositories:**
+  - `GET /api/github/installations/` lists the org's installations.
+  - `GET /api/github/installations/{id}/repositories/` lists the repos the App can see, each with a `connected` flag.
+  - `POST /api/repositories/connect/` connects or reconnects a repo. `DELETE /api/repositories/{id}/` disconnects it softly, keeping its history. Both are for owners and admins only.
+- **Webhook** (`POST /api/webhooks/github/`, `webhooks.py`):
+  - It checks size, then the HMAC-SHA256 signature on the raw body (constant-time compare), then records the delivery ID once in a new `WebhookDelivery` model, so redeliveries do nothing.
+  - A failed `workflow_run` on a connected, active repo queues `agent.start_from_webhook` and returns 202. Ignored: unconnected repos, mismatched installations, forks, `buildfix/*` branches, and runs triggered by our bot.
+  - The task re-checks the same guards after fetching the run from GitHub.
+  - `installation` suspend, unsuspend and deleted events, and `installation_repositories` removed, update the stored rows.
+- **Pull requests** (`apps/agent_service/pull_requests.py`, `nodes/pull_request.py`):
+  - New flow: `evaluate_validation` passes → `create_pull_request` → `completed`.
+  - The node re-applies the validated patch to a fresh copy of the repo, then uses the Git Data API to build a tree on the failing commit's tree, a commit whose parent is the failing commit, and the branch `buildfix/<id>-<sha>`. It then opens the PR against the branch that failed.
+  - **Idempotent:** one `PullRequest` per investigation. An existing branch is reused only if it holds exactly our tree and parent, and an existing open PR is reused.
+  - **PR body:** root cause, fix, diff and sandbox results. Text is redacted, `@` mentions are neutralized, and the length is capped.
+  - A 403 from GitHub fails the investigation with "the GitHub App lacks write permission".
+- **GitHub client:**
+  - New calls: installation lookup and repository listing; the OAuth code exchange and user installations; Git Data (commit, tree, ref) and pull requests.
+  - `github.com` is added to the host allowlist, for the OAuth exchange.
+  - Creating refs or PRs from any branch outside `buildfix/` raises an error before any request is sent.
+- **Shared service:** `start_investigation` now delegates to a new `start_for_repository`, which the webhook task also uses. The bot-actor guard was added to it.
+
+### What changed from the plan or the spec
+- **The PR is committed through the Git Data API instead of `git push`.** The result is the same branch and commit, but no git credentials touch disk, and GitHub signs the commit. SPEC §3.7 updated.
+- **Two endpoints added** for choosing what to connect: the installations list and the repositories an installation can see. SPEC §6 updated.
+- **Phase 3's special case is removed:** "validating with a passed fix" no longer means done. The runner and the stuck-investigation reaper treat it like any other in-progress state; four tests were updated for the new end state.
+- **Eval:** the harness fakes PR creation, and with `--sandbox` a fixable case now scores as passing only if it ends `completed`.
+
+### What's new
+- **Files:**
+  - `apps/github_integration/{services,views,serializers,webhooks}.py`
+  - migration `0002_webhook_delivery`
+  - `apps/agent_service/pull_requests.py`, `apps/agent_service/nodes/pull_request.py`
+  - `apps/accounts/request.py` (typed `current_user`)
+- **Settings:** `GITHUB_APP_SLUG`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (already in `.env` from the App's creation), `GITHUB_INSTALL_STATE_MAX_AGE`, `WEBHOOK_MAX_BYTES`, and the `webhook` and `github` throttle rates.
+- **Tests:** 75 new: client (11), install and connect (26), webhooks (25), PRs (13). In total: 469 non-Docker tests pass on SQLite (plus 1 that needs Postgres), 448 pass on Postgres (eval tests excluded: the container doesn't mount `evals/`), and 10 Docker tests pass. ruff and mypy are clean.
+- **No new dependencies.**
+
+### Still to do
+- **The owner updates the GitHub App:**
+  - permissions: Contents and Pull requests read & write
+  - events: `workflow_run`, `installation`, `installation_repositories`
+  - webhook URL and secret
+  - callback URL, with "Request user authorization (OAuth) during installation" on
+- **Webhooks need a way to reach the dev machine** (a tunnel).
+- **The real check:** the demo failure ends in an open PR on `buildfix-demo`; then a pushed broken commit goes through the webhook and ends in a PR.
+
+---
+
 ## Phase 3 — Validation (2026-12-20)
 
 ### What was done

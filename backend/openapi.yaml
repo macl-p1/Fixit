@@ -139,6 +139,138 @@ paths:
               schema:
                 $ref: '#/components/schemas/Dashboard'
           description: ''
+  /api/github/callback/:
+    get:
+      operationId: github_callback_retrieve
+      description: GitHub redirects here after the install; links the installation
+        to the org.
+      parameters:
+      - in: query
+        name: code
+        schema:
+          type: string
+      - in: query
+        name: installation_id
+        schema:
+          type: integer
+      - in: query
+        name: setup_action
+        schema:
+          type: string
+      - in: query
+        name: state
+        schema:
+          type: string
+      tags:
+      - github
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubInstallation'
+          description: ''
+        '202':
+          description: No response body
+  /api/github/install/:
+    get:
+      operationId: github_install_retrieve
+      description: Redirect to GitHub to install the App for one of your organizations.
+      parameters:
+      - in: query
+        name: organization
+        schema:
+          type: integer
+      tags:
+      - github
+      security:
+      - cookieAuth: []
+      responses:
+        '302':
+          description: No response body
+  /api/github/installations/:
+    get:
+      operationId: github_installations_list
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - name: cursor
+        required: false
+        in: query
+        description: The pagination cursor value.
+        schema:
+          type: string
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      tags:
+      - github
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedGitHubInstallationList'
+          description: ''
+  /api/github/installations/{id}/:
+    get:
+      operationId: github_installations_retrieve
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this git hub installation.
+        required: true
+      tags:
+      - github
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubInstallation'
+          description: ''
+  /api/github/installations/{id}/repositories/:
+    get:
+      operationId: github_installations_repositories_list
+      description: Repositories this installation can access, and whether each is
+        connected.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this git hub installation.
+        required: true
+      tags:
+      - github
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AvailableRepository'
+          description: ''
   /api/health/:
     get:
       operationId: health_retrieve
@@ -352,10 +484,6 @@ paths:
   /api/repositories/:
     get:
       operationId: repositories_list
-      description: |-
-        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
-
-        Optional ``?organization=<id>`` narrows to one of the user's orgs.
       parameters:
       - name: cursor
         required: false
@@ -383,10 +511,6 @@ paths:
   /api/repositories/{id}/:
     get:
       operationId: repositories_retrieve
-      description: |-
-        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
-
-        Optional ``?organization=<id>`` narrows to one of the user's orgs.
       parameters:
       - in: path
         name: id
@@ -405,6 +529,71 @@ paths:
               schema:
                 $ref: '#/components/schemas/Repository'
           description: ''
+    delete:
+      operationId: repositories_destroy
+      description: 'Disconnect: BuildFix stops investigating this repository. History
+        is kept.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this repository.
+        required: true
+      tags:
+      - repositories
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/repositories/connect/:
+    post:
+      operationId: repositories_connect_create
+      description: Connect a repository the GitHub App can access (owners and admins).
+      tags:
+      - repositories
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Connect'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Connect'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Connect'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Repository'
+          description: ''
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Repository'
+          description: ''
+  /api/webhooks/github/:
+    post:
+      operationId: webhooks_github_create
+      description: GitHub sends events here. Authenticated by the HMAC signature,
+        not a session.
+      tags:
+      - webhooks
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+        '202':
+          description: No response body
 components:
   schemas:
     AgentExecution:
@@ -448,6 +637,36 @@ components:
       - id
       - node_name
       - started_at
+    AvailableRepository:
+      type: object
+      properties:
+        github_repository_id:
+          type: integer
+        name:
+          type: string
+        full_name:
+          type: string
+        default_branch:
+          type: string
+        connected:
+          type: boolean
+      required:
+      - connected
+      - default_branch
+      - full_name
+      - github_repository_id
+      - name
+    Connect:
+      type: object
+      properties:
+        installation:
+          type: integer
+          description: GitHubInstallation id (not GitHub's)
+        github_repository_id:
+          type: integer
+      required:
+      - github_repository_id
+      - installation
     Dashboard:
       type: object
       properties:
@@ -490,6 +709,40 @@ components:
         * `running` - Running
         * `succeeded` - Succeeded
         * `failed` - Failed
+    GitHubInstallation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        organization:
+          type: integer
+        installation_id:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+        account_login:
+          type: string
+          maxLength: 100
+        account_type:
+          type: string
+          maxLength: 20
+        suspended_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - account_login
+      - account_type
+      - created_at
+      - id
+      - installation_id
+      - organization
     InvestigationDetail:
       type: object
       properties:
@@ -724,6 +977,25 @@ components:
       required:
       - id
       - name
+    PaginatedGitHubInstallationList:
+      type: object
+      required:
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cD00ODY%3D"
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cj0xJnA9NDg3
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/GitHubInstallation'
     PaginatedInvestigationListList:
       type: object
       required:

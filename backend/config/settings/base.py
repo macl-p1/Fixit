@@ -109,6 +109,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth": env("AUTH_THROTTLE_RATE", default="10/min"),
         "retry": env("RETRY_THROTTLE_RATE", default="20/hour"),
+        "webhook": env("WEBHOOK_THROTTLE_RATE", default="600/min"),
+        "github": env("GITHUB_THROTTLE_RATE", default="60/min"),
     },
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.IdCursorPagination",
     "PAGE_SIZE": 25,
@@ -179,6 +181,12 @@ STUCK_INVESTIGATION_MINUTES = env.int("STUCK_INVESTIGATION_MINUTES", default=30)
 GITHUB_APP_ID = env("GITHUB_APP_ID", default="")
 GITHUB_APP_PRIVATE_KEY = env("GITHUB_APP_PRIVATE_KEY", default="")
 GITHUB_APP_PRIVATE_KEY_PATH = env("GITHUB_APP_PRIVATE_KEY_PATH", default="")
+GITHUB_APP_SLUG = env("GITHUB_APP_SLUG", default="")
+GITHUB_WEBHOOK_SECRET = env("GITHUB_WEBHOOK_SECRET", default="")
+GITHUB_CLIENT_ID = env("GITHUB_CLIENT_ID", default="")
+GITHUB_CLIENT_SECRET = env("GITHUB_CLIENT_SECRET", default="")
+GITHUB_INSTALL_STATE_MAX_AGE = env.int("GITHUB_INSTALL_STATE_MAX_AGE", default=3600)
+WEBHOOK_MAX_BYTES = env.int("WEBHOOK_MAX_BYTES", default=5 * 1024 * 1024)
 
 LOGGING = {
     "version": 1,

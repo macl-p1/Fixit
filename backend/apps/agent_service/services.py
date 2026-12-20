@@ -3,10 +3,12 @@
 import logging
 from typing import Any
 
+from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, transaction
 
 from apps.github_integration.client import (
+    BOT_BRANCH_PREFIX,
     InstallationInfo,
     RepositoryInfo,
     WorkflowRun,
@@ -23,8 +25,6 @@ from .runner import default_deps, run_agent
 
 logger = logging.getLogger(__name__)
 
-BOT_BRANCH_PREFIX = "buildfix/"
-
 
 class InvestigationRejected(Exception):
     """This workflow run must not be investigated (SPEC §9 guards)."""
@@ -39,6 +39,13 @@ def _check_run(run: WorkflowRun) -> None:
         raise InvestigationRejected("Runs from forks are not investigated.")
     if run.head_branch.startswith(BOT_BRANCH_PREFIX):
         raise InvestigationRejected("Runs on BuildFix's own branches are not investigated.")
+    if is_bot_login(run.actor_login):
+        raise InvestigationRejected("Runs triggered by BuildFix itself are not investigated.")
+
+
+def is_bot_login(login: str) -> bool:
+    slug = str(settings.GITHUB_APP_SLUG)
+    return bool(slug) and login.lower() == f"{slug}[bot]".lower()
 
 
 @transaction.atomic
@@ -71,8 +78,17 @@ def start_investigation(
     )
     if repository.organization_id != organization.pk:
         raise InvestigationRejected("This repository is connected to another organization.")
+    return start_for_repository(repository, run_id=run_id, github=github, enqueue=enqueue)
 
-    run: WorkflowRun = github.get_workflow_run(info.id, full_name, run_id)
+
+@transaction.atomic
+def start_for_repository(
+    repository: Repository, *, run_id: int, github: Any, enqueue: bool = True
+) -> Investigation:
+    """Create (or reuse) the investigation for a failed run of a known repository."""
+    run: WorkflowRun = github.get_workflow_run(
+        repository.installation.installation_id, repository.full_name, run_id
+    )
     _check_run(run)
     try:
         with transaction.atomic():

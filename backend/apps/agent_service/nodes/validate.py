@@ -22,7 +22,7 @@ from ..patching import git_apply
 from ..redact import redact
 from .base import NodeContext
 
-VALIDATED_REASON = "Validated: the check passes in the sandbox. PR creation arrives in Phase 4."
+VALIDATED_REASON = "Validated: the check passes in the sandbox."
 NOT_REPRODUCIBLE = (
     "The failing check passed in the sandbox without any change, so the failure couldn't be "
     "reproduced there (it may depend on the CI environment). Not proposing an unvalidated fix."
@@ -182,7 +182,7 @@ def evaluate_validation(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         fix.validation_status = ValidationStatus.PASSED
         fix.save(update_fields=["validation_status", "validation_output", "exit_code"])
         ctx.summary = f"attempt {attempt}: passed ({patched.junit or 'no junit'})"
-        return {"final_status": S.VALIDATING, "status_reason": VALIDATED_REASON}
+        return {"validated": True, "status_reason": VALIDATED_REASON}
 
     fix.validation_status = ValidationStatus.FAILED
     fix.save(update_fields=["validation_status", "validation_output", "exit_code"])

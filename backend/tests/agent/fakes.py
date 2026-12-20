@@ -1,13 +1,20 @@
 """In-memory GitHub double with the same interface as GitHubClient (which has its own
 respx tests). Counts calls so tests can assert what was (not) fetched."""
 
+import hashlib
+import json
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import Any
 
 from apps.github_integration.client import (
+    CommitInfo,
+    GitHubError,
     GitHubNotFound,
     InstallationInfo,
     Job,
+    PullInfo,
+    RefExists,
     RepositoryInfo,
     WorkflowRun,
 )
@@ -43,6 +50,13 @@ class FakeGitHub:
         default_factory=lambda: RepositoryInfo(1, "shop", "acme/shop", "main")
     )
     calls: Counter[str] = field(default_factory=Counter)
+    # Phase 4 writes
+    trees: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    commits: dict[str, CommitInfo] = field(default_factory=dict)
+    refs: dict[str, str] = field(default_factory=dict)
+    pulls: dict[str, PullInfo] = field(default_factory=dict)
+    pull_bodies: dict[str, dict[str, str]] = field(default_factory=dict)
+    write_error: GitHubError | None = None
 
     def get_repo_installation(self, full_name: str) -> InstallationInfo:
         self.calls["get_repo_installation"] += 1
@@ -69,3 +83,56 @@ class FakeGitHub:
     def download_tarball(self, installation_id: int, full_name: str, sha: str) -> bytes:
         self.calls["download_tarball"] += 1
         return self.tarball
+
+    # -- Phase 4: Git Data and pull requests --------------------------------------------------
+
+    def _write(self, name: str) -> None:
+        self.calls[name] += 1
+        if self.write_error is not None:
+            raise self.write_error
+
+    def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo:
+        self.calls["get_commit"] += 1
+        return self.commits.get(sha) or CommitInfo(sha, "basetree", [])
+
+    def create_tree(
+        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+    ) -> str:
+        self._write("create_tree")
+        sha = hashlib.sha1(  # noqa: S324 - content address, like git
+            json.dumps([base_tree, entries], sort_keys=True).encode()
+        ).hexdigest()
+        self.trees[sha] = entries
+        return sha
+
+    def create_commit(
+        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+    ) -> str:
+        self._write("create_commit")
+        sha = f"{len(self.commits) + 1:040x}"
+        self.commits[sha] = CommitInfo(sha, tree, list(parents))
+        return sha
+
+    def create_ref(self, installation_id: int, full_name: str, *, branch: str, sha: str) -> None:
+        self._write("create_ref")
+        if branch in self.refs:
+            raise RefExists("GitHub API error 422: Reference already exists", 422)
+        self.refs[branch] = sha
+
+    def get_ref_sha(self, installation_id: int, full_name: str, branch: str) -> str | None:
+        self.calls["get_ref_sha"] += 1
+        return self.refs.get(branch)
+
+    def create_pull(
+        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+    ) -> PullInfo:
+        self._write("create_pull")
+        number = len(self.pulls) + 1
+        pr = PullInfo(number, f"https://github.com/{full_name}/pull/{number}")
+        self.pulls[head] = pr
+        self.pull_bodies[head] = {"title": title, "base": base, "body": body}
+        return pr
+
+    def find_open_pull(self, installation_id: int, full_name: str, branch: str) -> PullInfo | None:
+        self.calls["find_open_pull"] += 1
+        return self.pulls.get(branch)

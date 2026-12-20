@@ -12,8 +12,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
-from apps.investigations.models import InvestigationStatus as S
+from apps.investigations.models import Investigation
 from apps.investigations.status import FINAL_STATUSES
 
 from .graph import build_graph
@@ -34,14 +33,6 @@ def reset_memory_checkpoints() -> None:
 
 def thread_id(investigation: Investigation) -> str:
     return f"investigation-{investigation.pk}-run-{investigation.run_number}"
-
-
-def is_validated(investigation: Investigation) -> bool:
-    return ProposedFix.objects.filter(
-        investigation=investigation,
-        run_number=investigation.run_number,
-        validation_status=ValidationStatus.PASSED,
-    ).exists()
 
 
 def default_deps() -> AgentDeps:
@@ -110,9 +101,7 @@ def run_agent(
     investigation = Investigation.objects.select_related("repository__installation").get(
         pk=investigation_id
     )
-    if investigation.status in FINAL_STATUSES or (
-        investigation.status == S.VALIDATING and is_validated(investigation)
-    ):
+    if investigation.status in FINAL_STATUSES:
         return {"skipped": True, "status": investigation.status}
 
     deps = deps or default_deps()

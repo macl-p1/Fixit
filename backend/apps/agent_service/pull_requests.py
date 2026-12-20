@@ -1,0 +1,207 @@
+"""Turning a validated fix into a branch and a pull request (SPEC §3.7, PLAN Phase 4).
+
+Code decides every step. The commit is built with GitHub's Git Data API on top of the failing
+commit, on a new ``buildfix/...`` branch, so nothing is pushed with git and no token touches
+disk. Model-written text only appears in the PR body, redacted and with @mentions
+neutralized. One PR per investigation; a crash between steps is safe to re-run.
+"""
+
+import re
+import shutil
+import stat
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from apps.github_integration.client import BOT_BRANCH_PREFIX, GitHubError, RefExists
+from apps.investigations.models import Investigation, ProposedFix
+from apps.pull_requests.models import PullRequest
+
+from .patching import check_patch_rules, git_apply
+from .redact import redact
+
+MAX_BODY_CHARS = 60_000  # GitHub's limit is 65,536
+MAX_OUTPUT_CHARS = 4_000
+_MENTION = re.compile(r"(?<![\w@./-])@(?=[A-Za-z0-9])")  # @user, @org/team; not e-mail addresses
+_TRUNCATED = "\n\n_…truncated. Full details are in BuildFix._"
+
+
+class PullRequestError(GitHubError):
+    """A readable reason the PR could not be opened (shown as the investigation's reason)."""
+
+
+def neutralize_mentions(text: str) -> str:
+    """Stop model or log text from pinging people: ``@name`` becomes ``@\u200bname``."""
+    return _MENTION.sub("@\u200b", text)
+
+
+def _safe(text: str | None) -> str:
+    return neutralize_mentions(redact(text or "")).strip()
+
+
+def branch_name(investigation: Investigation) -> str:
+    base = f"{BOT_BRANCH_PREFIX}{investigation.pk}-{investigation.commit_sha[:7]}"
+    return base if investigation.run_number <= 1 else f"{base}-r{investigation.run_number}"
+
+
+def title(investigation: Investigation) -> str:
+    what = _safe(investigation.error_type) or "CI failure"
+    where = _safe(investigation.workflow_name) or "CI"
+    return f"BuildFix: fix {what} in {where}"[:200]
+
+
+def _fenced(text: str, lang: str = "") -> str:
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{lang}\n{text.rstrip()}\n{fence}"
+
+
+def _run_line(label: str, run: Any) -> str:
+    if run is None:
+        return f"- {label}: not run"
+    junit = run.junit or {}
+    counts = (
+        f"{junit.get('tests', 0)} tests, {junit.get('failures', 0)} failed, "
+        f"{junit.get('errors', 0)} errors"
+        if junit
+        else "no test report"
+    )
+    return f"- {label}: exit {run.exit_code} ({counts})"
+
+
+def build_body(
+    investigation: Investigation,
+    fix: ProposedFix,
+    *,
+    baseline: Any,
+    patched: Any,
+    limit: int = MAX_BODY_CHARS,
+) -> str:
+    output = redact(fix.validation_output or "")[-MAX_OUTPUT_CHARS:]
+    parts = [
+        f"BuildFix investigated a failed run of **{_safe(investigation.workflow_name) or 'CI'}** "
+        f"on `{_safe(investigation.branch) or '?'}` at `{investigation.commit_sha[:7]}` "
+        f"(workflow run {investigation.workflow_run_id}).",
+        "## Root cause",
+        f"**{_safe(investigation.error_type) or 'Unknown error'}** "
+        f"(confidence {investigation.confidence or 0:.2f}): {_safe(investigation.root_cause)}",
+        _safe(investigation.explanation),
+        "## Fix",
+        _safe(fix.explanation),
+        _fenced(redact(fix.patch), "diff"),
+        "## Validation",
+        "The failing check was run in an isolated sandbox:",
+        _run_line("Without the fix", baseline),
+        _run_line("With the fix", patched),
+        "<details><summary>Sandbox output (with the fix)</summary>\n\n"
+        + _fenced(neutralize_mentions(output))
+        + "\n\n</details>",
+        "---",
+        "_Opened by BuildFix AI. Please review before merging: BuildFix never merges._",
+    ]
+    body = "\n\n".join(p for p in parts if p)
+    if len(body) > limit:
+        body = body[: max(0, limit - len(_TRUNCATED))] + _TRUNCATED
+    return body[:limit]
+
+
+def tree_entries(pristine_root: Path, patch: str) -> list[dict[str, Any]]:
+    """Apply ``patch`` to a copy of the workspace and describe the changed files for GitHub."""
+    rules = check_patch_rules(patch, max_files=50, max_lines=100_000, allow_ci=True)
+    if not rules.ok:  # already enforced before validation; checked again before writing to GitHub
+        raise PullRequestError(f"Refusing to commit this patch: {rules.reason}")
+    files = rules.files
+    with tempfile.TemporaryDirectory(prefix="buildfix-pr-") as scratch:
+        work = Path(scratch) / "repo"
+        shutil.copytree(pristine_root, work, symlinks=True)
+        applied = git_apply(work, patch)
+        if not applied.ok:
+            raise PullRequestError(f"The validated patch no longer applies: {applied.reason}")
+        entries: list[dict[str, Any]] = []
+        for path in files:
+            target = work / path
+            if target.is_symlink():
+                raise PullRequestError(f"Refusing to commit a symlink: {path}")
+            if not target.exists():
+                entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                continue
+            try:
+                content = target.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise PullRequestError(f"Changed file is not UTF-8 text: {path}") from exc
+            executable = bool(target.stat().st_mode & stat.S_IXUSR)
+            entries.append(
+                {
+                    "path": path,
+                    "mode": "100755" if executable else "100644",
+                    "type": "blob",
+                    "content": content,
+                }
+            )
+    return entries
+
+
+def open_pull_request(
+    investigation: Investigation,
+    fix: ProposedFix,
+    github: Any,
+    *,
+    entries: list[dict[str, Any]],
+    body: str,
+) -> PullRequest:
+    existing = PullRequest.objects.filter(investigation=investigation).first()
+    if existing is not None:
+        return existing
+    repo = investigation.repository
+    installation_id = repo.installation.installation_id
+    full_name = repo.full_name
+    branch = branch_name(investigation)
+    base_branch = investigation.branch or repo.default_branch
+    try:
+        base = github.get_commit(installation_id, full_name, investigation.commit_sha)
+        tree = github.create_tree(
+            installation_id, full_name, base_tree=base.tree_sha, entries=entries
+        )
+        message = (
+            f"{title(investigation)}\n\n"
+            f"Validated in a sandbox by BuildFix AI for workflow run "
+            f"{investigation.workflow_run_id}. Review before merging."
+        )
+        commit = github.create_commit(
+            installation_id, full_name, message=message, tree=tree, parents=[base.sha]
+        )
+        try:
+            github.create_ref(installation_id, full_name, branch=branch, sha=commit)
+        except RefExists:
+            current = github.get_ref_sha(installation_id, full_name, branch)
+            found = github.get_commit(installation_id, full_name, current) if current else None
+            if found is None or found.tree_sha != tree or found.parents != [base.sha]:
+                raise PullRequestError(
+                    f"Branch {branch} already exists with different content; leaving it alone."
+                ) from None
+        pr = github.find_open_pull(installation_id, full_name, branch) or github.create_pull(
+            installation_id,
+            full_name,
+            title=title(investigation),
+            head=branch,
+            base=base_branch,
+            body=body,
+        )
+    except PullRequestError:
+        raise
+    except GitHubError as exc:
+        if exc.status == 403:
+            raise PullRequestError(
+                "The GitHub App lacks write permission on this repository "
+                "(Contents and Pull requests need read & write).",
+                403,
+            ) from exc
+        raise
+    return PullRequest.objects.create(
+        investigation=investigation,
+        proposed_fix=fix,
+        number=pr.number,
+        url=pr.url,
+        branch_name=branch,
+        base_branch=base_branch,
+    )

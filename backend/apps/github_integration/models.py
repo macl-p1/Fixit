@@ -23,3 +23,20 @@ class GitHubInstallation(models.Model):
 
     def __str__(self) -> str:
         return f"{self.account_login} ({self.installation_id})"
+
+
+class WebhookDelivery(models.Model):
+    """One GitHub webhook delivery, recorded once so redeliveries are no-ops (SPEC §9)."""
+
+    delivery_id = models.CharField(max_length=64, unique=True)
+    event = models.CharField(max_length=50)
+    action = models.CharField(max_length=50, blank=True)
+    outcome = models.CharField(max_length=200, blank=True)
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-received_at", "-id")
+        indexes = (models.Index(fields=("received_at",)),)
+
+    def __str__(self) -> str:
+        return f"{self.event}/{self.action} {self.delivery_id}"
