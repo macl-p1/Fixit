@@ -1,0 +1,46 @@
+/* Tailwind theme + utilities only: no preflight, so the design's own base styles apply exactly
+   as in the wireframes. Tokens are exposed to Tailwind per the design system's tailwind.md. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "./design.css";
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-hairline: var(--hairline);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-accent: var(--accent);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+/* App additions (not in the wireframes): the mobile menu sheet and the account popover. */
+.app-mnav { display: grid; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
+.app-menu { position: absolute; bottom: 64px; left: 12px; right: 12px; z-index: 20; display: grid;
+  gap: 2px; padding: 6px; background: var(--surface-1); border: 1px solid var(--hairline);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-float); }
+.app-menu button, .app-menu a { all: unset; box-sizing: border-box; display: flex; gap: 8px;
+  align-items: center; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer;
+  font: 500 13px/1.3 var(--font-sans); color: var(--ink); }
+.app-menu button:hover, .app-menu a:hover, .app-menu button:focus-visible, .app-menu a:focus-visible {
+  background: var(--surface-2); }
+@media (max-width: 1024px) { .app-menu { left: 8px; right: auto; width: 220px; } }
+
+/* Mobile refinements on top of the wireframes (they only specified the investigation at 390px). */
+@media (max-width: 640px) {
+  /* Status badge left, details take the rest; the column header row has nothing to label. */
+  .bf-row { grid-template-columns: auto minmax(0, 1fr); }
+  .app-rows-head { display: none; }
+  /* Two stat tiles per row instead of five stacked cards. */
+  .app-stats { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .app-stats .bf-stat-num { font-size: 28px; }
+  /* Repository rows: the name takes the first line; status and counts wrap below it. */
+  .bf-repo { flex-wrap: wrap; row-gap: 10px; }
+  .bf-repo > .bf-repo-main { flex: 1 1 calc(100% - 48px); }
+  /* Status filter: one scrollable line instead of a pill broken over two lines. */
+  .pg-filter { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .pg-filter button { white-space: nowrap; flex: none; }
+}

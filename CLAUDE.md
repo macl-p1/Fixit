@@ -50,6 +50,7 @@ make sandbox-image # build buildfix-sandbox:py3.12 (Phase 3)
 make test-docker   # build the image, run the Docker containment tests (-m docker)
 make eval          # agent vs evals/fixtures: dry run; ARGS="--yes [--sandbox]" = REAL OpenAI calls (ask first)
 make investigate REPO=owner/name RUN=<run-id> ORG=<org-id>   # real failed run (needs App + key)
+make fe-install / fe-types / fe-lint / fe-test / fe-build     # frontend, in a node:22-alpine container
 ```
 
 Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
@@ -83,6 +84,9 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 ### Frontend (Phase 5)
 - Next.js + TypeScript + Tailwind. API types generated from OpenAPI. Session cookie + `X-CSRFToken` on unsafe requests; no tokens in localStorage. Poll for status; no WebSockets.
+- Markup follows the Claude Design wireframes; `src/app/design.css` is generated from them, don't edit it by hand. App-specific CSS goes in `globals.css`.
+- Untrusted text (logs, diffs, model output) renders as plain text; external links only through `GitHubLink` (GitHub origin only).
+- Per-second clocks live in leaf components (`components/Live.tsx`), never as page-level state.
 
 ## Testing
 

@@ -1,11 +1,19 @@
 DOCKER_GID ?= $(shell stat -c %g /var/run/docker.sock 2>/dev/null || echo 999)
 export DOCKER_GID
+# The frontend container writes node_modules/.next into the repo: run it as you.
+UID := $(shell id -u)
+GID := $(shell id -g)
+export UID GID
 COMPOSE := docker compose -f infra/docker-compose.yml --env-file .env
 BACKEND := cd backend &&
 UV := uv run
+# Node runs in a container, so nothing needs installing on the host.
+FE_RUN := docker run --rm -u $(UID):$(GID) -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+	-e npm_config_update_notifier=false -e NEXT_TELEMETRY_DISABLED=1 \
+	-v $(CURDIR):/repo -w /repo/frontend node:22-alpine
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker lint fmt openapi eval investigate sandbox-image smee
+.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -13,7 +21,7 @@ help: ## Show this help
 env: ## Create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
 
-up: env ## Start the dev stack (postgres, redis, api, worker, beat, sandbox-worker)
+up: env ## Start the dev stack (postgres, redis, api, workers, frontend on :3000)
 	$(COMPOSE) up -d --build --remove-orphans
 
 down: ## Stop the dev stack
@@ -72,3 +80,18 @@ smee: ## Relay GitHub webhooks from the smee.io channel in .env (SMEE_URL) to th
 	@url=$$(grep -E '^SMEE_URL=' .env | cut -d= -f2-); \
 	[ -n "$$url" ] || { echo "Set SMEE_URL in .env (create a channel at https://smee.io/new)"; exit 1; }; \
 	python3 -I scripts/smee_forward.py "$$url"
+
+fe-install: ## Install frontend packages (npm ci, install scripts disabled)
+	$(FE_RUN) npm ci --ignore-scripts --no-audit --no-fund
+
+fe-types: ## Regenerate frontend API types from backend/openapi.yaml
+	$(FE_RUN) npm run -s gen:api
+
+fe-lint: ## Frontend ESLint + TypeScript check
+	$(FE_RUN) sh -c "npx eslint . && npx tsc --noEmit"
+
+fe-test: ## Frontend unit and component tests (Vitest)
+	$(FE_RUN) npx vitest run
+
+fe-build: ## Production build of the frontend
+	$(FE_RUN) npx next build

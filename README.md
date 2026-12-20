@@ -16,10 +16,11 @@ Requirements: Docker with Compose, [uv](https://docs.astral.sh/uv/), make.
 ```bash
 cp .env.example .env      # set OPENAI_API_KEY when you reach Phase 2
 make sandbox-image        # the runner image for sandbox containers
-make up                   # postgres, redis, api, worker, beat, sandbox-worker
+make up                   # postgres, redis, api, worker, beat, sandbox-worker, frontend
 make migrate
 make superuser            # optional: Django admin at http://localhost:8000/admin/
 curl localhost:8000/api/health/
+# Web UI: http://localhost:3000 (Next.js; proxies /api/* to Django, so one origin)
 ```
 
 Backend checks without Docker:
@@ -31,6 +32,23 @@ uv run pytest             # SQLite in memory; set DATABASE_URL to use Postgres
 ```
 
 `make help` lists all commands.
+
+## Frontend (Phase 5)
+
+Next.js (App Router, TypeScript, Tailwind) in `frontend/`, built one-to-one from the Claude Design
+wireframes (`frontend/src/app/design.css` holds the design system's tokens and classes, copied as-is).
+Node isn't needed on the host: everything runs in the `node:22-alpine` container.
+
+```bash
+make fe-install   # npm ci (install scripts disabled)
+make fe-types     # regenerate src/lib/api/schema.ts after `make openapi`
+make fe-lint      # ESLint + tsc
+make fe-test      # Vitest
+make fe-build     # production build
+```
+
+The UI talks to Django through a same-origin proxy (`/api/*`), with the session cookie and
+`X-CSRFToken`; it polls (3 s on a running investigation, 10 s on lists) instead of WebSockets.
 
 ## API (Phase 1)
 

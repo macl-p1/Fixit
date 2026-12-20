@@ -41,6 +41,7 @@ class ProposedFixSerializer(serializers.ModelSerializer[ProposedFix]):
         model = ProposedFix
         fields = (
             "id",
+            "run_number",
             "attempt_number",
             "patch",
             "explanation",
@@ -63,6 +64,7 @@ class InvestigationDetailSerializer(InvestigationListSerializer):
             *InvestigationListSerializer.Meta.fields,
             "workflow_run_id",
             "run_attempt",
+            "run_number",
             "run_url",
             "root_cause",
             "affected_files",
@@ -72,6 +74,7 @@ class InvestigationDetailSerializer(InvestigationListSerializer):
             "fixes",
             "sandbox_runs",
         )
+        read_only_fields = ("run_number",)
 
     def get_run_url(self, obj: Investigation) -> str:
         return (

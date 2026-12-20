@@ -29,9 +29,12 @@ SESSION_KEY = "github_install_nonce"
 
 
 class InstallError(Exception):
-    def __init__(self, message: str, status: int = 400) -> None:
+    """`code` is a fixed identifier that is safe to put in a redirect URL (no message text)."""
+
+    def __init__(self, message: str, status: int = 400, code: str = "install_failed") -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def github() -> Any:
@@ -43,7 +46,9 @@ def install_url(user: User, organization: Organization, session: SessionBase) ->
     if not settings.GITHUB_APP_SLUG:
         raise InstallError("GITHUB_APP_SLUG is not configured.", 503)
     if not is_org_admin(user, organization.pk):
-        raise InstallError("Only owners and admins can install the GitHub App.", 403)
+        raise InstallError(
+            "Only owners and admins can install the GitHub App.", 403, code="forbidden"
+        )
     nonce = secrets.token_urlsafe(16)
     session[SESSION_KEY] = nonce
     state = signing.dumps({"u": user.pk, "o": organization.pk, "n": nonce}, salt=STATE_SALT)
@@ -57,11 +62,17 @@ def _check_state(user: User, state: str, session: SessionBase) -> int:
     try:
         data = signing.loads(state, salt=STATE_SALT, max_age=settings.GITHUB_INSTALL_STATE_MAX_AGE)
     except signing.BadSignature as exc:  # includes SignatureExpired
-        raise InstallError("Invalid or expired install state. Start the install again.") from exc
+        raise InstallError(
+            "Invalid or expired install state. Start the install again.", code="state"
+        ) from exc
     if not isinstance(data, dict) or data.get("u") != user.pk or not nonce:
-        raise InstallError("This install link belongs to another session. Start again.")
+        raise InstallError(
+            "This install link belongs to another session. Start again.", code="state"
+        )
     if not secrets.compare_digest(str(data.get("n", "")), str(nonce)):
-        raise InstallError("This install link was already used. Start the install again.")
+        raise InstallError(
+            "This install link was already used. Start the install again.", code="state"
+        )
     return int(data["o"])
 
 
@@ -80,20 +91,28 @@ def complete_install(
     """
     org_id = _check_state(user, state, session)
     if not is_org_admin(user, org_id):
-        raise InstallError("Only owners and admins can install the GitHub App.", 403)
+        raise InstallError(
+            "Only owners and admins can install the GitHub App.", 403, code="forbidden"
+        )
     if setup_action == "request" and installation_id is None:
         return None
     if installation_id is None or not code:
-        raise InstallError("GitHub did not send an installation ID and authorization code.")
+        raise InstallError(
+            "GitHub did not send an installation ID and authorization code.", code="missing_params"
+        )
 
     gh = github()
     try:
         user_token = gh.exchange_oauth_code(code)
         accessible = gh.user_installation_ids(user_token)
     except GitHubError as exc:
-        raise InstallError(f"Could not verify the installation with GitHub: {exc}") from exc
+        raise InstallError(
+            f"Could not verify the installation with GitHub: {exc}", code="verify_failed"
+        ) from exc
     if installation_id not in accessible:
-        raise InstallError("Your GitHub account cannot access this installation.", 403)
+        raise InstallError(
+            "Your GitHub account cannot access this installation.", 403, code="no_access"
+        )
     info = gh.get_installation(installation_id)
 
     with transaction.atomic():
@@ -103,7 +122,11 @@ def complete_install(
         current = existing.first()
         if current is not None:
             if current.organization_id != org_id:
-                raise InstallError("This installation is linked to another organization.", 409)
+                raise InstallError(
+                    "This installation is linked to another organization.",
+                    409,
+                    code="linked_elsewhere",
+                )
             current.account_login, current.account_type = info.account_login, info.account_type
             current.suspended_at = None
             current.save(update_fields=["account_login", "account_type", "suspended_at"])

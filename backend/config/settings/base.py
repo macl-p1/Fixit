@@ -97,6 +97,13 @@ SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
 
+# The web UI (Phase 5). The install callback redirects here; empty = the callback returns JSON.
+FRONTEND_URL = env.str("FRONTEND_URL", default="")
+# The UI proxies /api/* to Django, so its Origin must be trusted for CSRF checks.
+CSRF_TRUSTED_ORIGINS = env.list(
+    "DJANGO_CSRF_TRUSTED_ORIGINS", default=[FRONTEND_URL] if FRONTEND_URL else []
+)
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.SessionAuthentication",

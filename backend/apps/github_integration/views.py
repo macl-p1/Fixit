@@ -1,6 +1,7 @@
 """GitHub App install flow, installations API and webhook receiver (SPEC §6, PLAN Phase 4)."""
 
 import json
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
@@ -30,6 +31,17 @@ from .serializers import AvailableRepositorySerializer, GitHubInstallationSerial
 
 def _error(exc: services.InstallError) -> Response:
     return Response({"detail": str(exc)}, status=exc.status)
+
+
+def _redirect_to_frontend(request: Request) -> bool:
+    """Browsers coming back from GitHub go to the UI; `?format=json` keeps the API response."""
+    return bool(settings.FRONTEND_URL) and request.query_params.get("format") != "json"
+
+
+def _frontend_redirect(params: dict[str, str]) -> HttpResponseRedirect:
+    # Only fixed values go in the query (see InstallError.code), never message text.
+    base = settings.FRONTEND_URL.rstrip("/")
+    return HttpResponseRedirect(f"{base}/settings?{urlencode(params)}")
 
 
 def _target_org(user: User, org_id: int | None) -> Organization | None:
@@ -72,7 +84,7 @@ class CallbackView(APIView):
         ],
         responses={201: GitHubInstallationSerializer, 202: None},
     )
-    def get(self, request: Request) -> Response:
+    def get(self, request: Request) -> Response | HttpResponseRedirect:
         """GitHub redirects here after the install; links the installation to the org."""
         user = current_user(request)
         try:
@@ -85,12 +97,18 @@ class CallbackView(APIView):
                 setup_action=request.query_params.get("setup_action", ""),
             )
         except services.InstallError as exc:
+            if _redirect_to_frontend(request):
+                return _frontend_redirect({"github_error": exc.code})
             return _error(exc)
         if installation is None:
+            if _redirect_to_frontend(request):
+                return _frontend_redirect({"github": "requested"})
             return Response(
                 {"detail": "Install requested; waiting for a GitHub organization owner."},
                 status=status.HTTP_202_ACCEPTED,
             )
+        if _redirect_to_frontend(request):
+            return _frontend_redirect({"github": "installed"})
         return Response(
             GitHubInstallationSerializer(installation).data, status=status.HTTP_201_CREATED
         )

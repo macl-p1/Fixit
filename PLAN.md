@@ -11,7 +11,7 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 2 | Agent | ✅ Done | Real demo failure diagnosed (confidence 0.98), patch applies |
 | 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7 |
 | 4 | GitHub integration + PRs | ✅ Done | Real check: demo retry → PR #1; pushed bug → webhook → PR #2 in ~50 s; both PRs pass GitHub CI |
-| 5 | Frontend | 📝 Planned, waiting for OK | — |
+| 5 | Frontend | 🚧 In progress: UI built; E2E journey next | — |
 | 6 | Deployment (AWS) | ⬜ Not started | — |
 | 7 | Hardening | ⬜ Not started | — |
 
@@ -343,7 +343,7 @@ Agent:    … evaluate_validation (passed) → create_pull_request → finalize 
 
 ---
 
-## Phase 5 — Frontend 📝 (planned; waiting for the owner's OK)
+## Phase 5 — Frontend 🚧 (in progress)
 
 **Goal:** a web UI where a developer signs in, connects repositories, and watches investigations move from failure to PR. It covers the four pages in SPEC §3.8.
 
@@ -464,15 +464,15 @@ Before B: the App's installation is currently linked to the old dev organization
 - Node isn't installed on this machine, so everything runs in a `node:22-alpine` container (Compose service and `make` targets). **Pulling the images and npm packages is a download; it starts only after your OK.**
 
 ### Tasks
-- [ ] Scaffold `frontend/` (Next.js App Router, TypeScript strict, Tailwind, ESLint), `frontend` Compose service, `make fe-install / fe-dev / fe-lint / fe-test / fe-types / fe-e2e`
-- [ ] API layer: generated types, `openapi-fetch` client with CSRF, Query client, auth context with redirect guard
-- [ ] Backend: callback redirect, `FRONTEND_URL`, `CSRF_TRUSTED_ORIGINS` (with tests)
-- [ ] App shell + login/register
-- [ ] Dashboard
-- [ ] Repositories list + detail
-- [ ] Investigation detail (status polling, timeline, root cause, attempts with `DiffView` and sandbox results, agent steps, logs, PR card, retry)
-- [ ] Settings (account, installations, install button, connect/disconnect)
-- [ ] Component tests (Vitest)
+- [x] Scaffold `frontend/` (Next.js App Router, TypeScript strict, Tailwind, ESLint), `frontend` Compose service, `make fe-install / fe-lint / fe-test / fe-types / fe-build` (dev server runs in `make up`; `fe-e2e` comes with the E2E task)
+- [x] API layer: generated types, `openapi-fetch` client with CSRF, Query client, auth context with redirect guard
+- [x] Backend: callback redirect, `FRONTEND_URL`, `CSRF_TRUSTED_ORIGINS` (with tests)
+- [x] App shell + login/register
+- [x] Dashboard
+- [x] Repositories list + detail
+- [x] Investigation detail (status polling, timeline, root cause, attempts with `DiffView` and sandbox results, agent steps, logs, PR card, retry)
+- [x] Settings (account, installations, install button, connect/disconnect)
+- [x] Component tests (Vitest)
 - [ ] E2E stand-ins: GitHub stub container, scripted LLM recorded from a real demo run, `config.settings.e2e`, configurable GitHub URLs with guards (+ backend tests that `dev`/`prod` refuse them)
 - [ ] E2E journey (Playwright): Register → Install → Connect → Trigger failed run → Watch live → Validated PR; plus a short retry test (a scripted bad patch ends `unable_to_fix`, **Retry** in the UI starts a new run)
 - [ ] CI `frontend` job: lint, typecheck, unit tests, build, generated types up to date. CI `e2e` job: builds the sandbox image, brings up the Compose stack with the `e2e` profile, and runs the journey

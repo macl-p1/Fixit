@@ -36,3 +36,4 @@ GITHUB_APP_SLUG = "buildfix-test"
 GITHUB_WEBHOOK_SECRET = "test-webhook-secret"  # noqa: S105 - test-only
 GITHUB_CLIENT_ID = ""
 GITHUB_CLIENT_SECRET = ""
+FRONTEND_URL = ""  # callback returns JSON in tests unless a test overrides it

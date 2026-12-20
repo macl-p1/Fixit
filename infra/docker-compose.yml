@@ -47,6 +47,24 @@ services:
     command: python manage.py runserver 0.0.0.0:8000
     ports: ["8000:8000"]
 
+  # Next.js dev server. The browser talks only to this origin; /api/* is proxied to Django.
+  # No secrets: its only setting is where the API is.
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm ci --ignore-scripts --no-audit --no-fund && npx next dev -H 0.0.0.0 -p 3000"
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      API_ORIGIN: http://api:8000
+      HOME: /tmp
+      npm_config_cache: /tmp/.npm
+      npm_config_update_notifier: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+    volumes:
+      - ../frontend:/app
+    ports: ["3000:3000"]
+    depends_on: [api]
+
   worker:
     <<: *backend
     command: celery -A config worker -Q agent -l info --concurrency 2

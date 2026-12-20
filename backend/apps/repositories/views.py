@@ -1,3 +1,4 @@
+from django.db.models import Count, OuterRef, QuerySet, Subquery
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, serializers, status
 from rest_framework.decorators import action
@@ -10,6 +11,7 @@ from apps.accounts.request import current_user
 from apps.github_integration import services as github_services
 from apps.github_integration.client import GitHubError
 from apps.github_integration.models import GitHubInstallation
+from apps.investigations.models import Investigation
 from apps.organizations.scoping import OrgScopedReadOnlyViewSet
 from apps.organizations.services import scope_to_user
 
@@ -26,6 +28,19 @@ class RepositoryViewSet(mixins.DestroyModelMixin, OrgScopedReadOnlyViewSet[Repos
     base_queryset = Repository.objects.filter(is_active=True)
     org_path = "organization"
     serializer_class = RepositorySerializer
+
+    def get_queryset(self) -> QuerySet[Repository]:
+        latest = Investigation.objects.filter(repository=OuterRef("pk")).order_by(
+            "-created_at", "-pk"
+        )
+        return (
+            super()
+            .get_queryset()
+            .annotate(
+                investigation_count=Count("investigations", distinct=True),
+                latest_status=Subquery(latest.values("status")[:1]),
+            )
+        )
 
     def get_throttles(self) -> list[BaseThrottle]:
         if self.action in ("connect",):

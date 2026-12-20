@@ -802,6 +802,9 @@ components:
           maximum: 9223372036854775807
           minimum: 0
           format: int64
+        run_number:
+          type: integer
+          readOnly: true
         run_url:
           type: string
           readOnly: true
@@ -837,6 +840,7 @@ components:
       - id
       - pull_request
       - repository
+      - run_number
       - run_url
       - sandbox_runs
       - status_history
@@ -1085,6 +1089,11 @@ components:
         id:
           type: integer
           readOnly: true
+        run_number:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
         attempt_number:
           type: integer
           maximum: 9223372036854775807
@@ -1197,6 +1206,12 @@ components:
         password:
           type: string
           writeOnly: true
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
       required:
       - email
       - password
@@ -1228,11 +1243,21 @@ components:
           type: string
           format: date-time
           readOnly: true
+        investigation_count:
+          type: integer
+          readOnly: true
+          default: 0
+        latest_status:
+          type: string
+          readOnly: true
+          nullable: true
       required:
       - created_at
       - full_name
       - github_repository_id
       - id
+      - investigation_count
+      - latest_status
       - name
       - organization
     RepositoryRef:
