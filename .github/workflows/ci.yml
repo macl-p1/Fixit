@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: buildfix
+          POSTGRES_PASSWORD: buildfix
+          POSTGRES_DB: buildfix
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U buildfix"
+          --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://buildfix:buildfix@localhost:5432/buildfix
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy .
+      - run: uv run python manage.py makemigrations --check --dry-run --settings=config.settings.test
+      - run: uv run pytest

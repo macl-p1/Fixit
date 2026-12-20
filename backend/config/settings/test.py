@@ -1,0 +1,21 @@
+"""Test settings: no network, fast hashing, eager Celery.
+
+Uses DATABASE_URL when set (CI runs Postgres); otherwise an in-memory SQLite DB
+so `uv run pytest` works without Docker.
+"""
+
+import os
+
+os.environ.setdefault("DJANGO_SECRET_KEY", "test-only-not-secret")
+os.environ.setdefault("DATABASE_URL", "sqlite://:memory:")
+
+from .base import *
+
+DEBUG = False
+ALLOWED_HOSTS = ["testserver", "localhost"]
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+CELERY_TASK_ALWAYS_EAGER = True
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_BROKER_URL = "memory://"
+CELERY_RESULT_BACKEND = "cache+memory://"
+OPENAI_API_KEY = ""

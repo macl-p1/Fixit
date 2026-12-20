@@ -1,0 +1,68 @@
+# Development stack. Run via `make up` from the repo root.
+name: buildfix
+
+x-backend: &backend
+  build:
+    context: ../backend
+    args:
+      UV_GROUPS: ""            # include dev dependencies in the dev image
+  env_file: ../.env
+  environment:
+    DJANGO_SETTINGS_MODULE: config.settings.dev
+    DATABASE_URL: postgres://buildfix:buildfix@postgres:5432/buildfix
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    - ../backend:/app
+    - /app/.venv               # keep the host's .venv out of the container
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: buildfix
+      POSTGRES_PASSWORD: buildfix
+      POSTGRES_DB: buildfix
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buildfix"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  api:
+    <<: *backend
+    command: python manage.py runserver 0.0.0.0:8000
+    ports: ["8000:8000"]
+
+  agent-worker:
+    <<: *backend
+    command: celery -A config worker -Q agent -l info --concurrency 2
+
+  # The only service with the Docker socket (SPEC §3.1). In production this runs
+  # on separate EC2 hosts; never give the socket to api or agent-worker.
+  sandbox-worker:
+    <<: *backend
+    command: celery -A config worker -Q sandbox -l info --concurrency 1
+    user: root                 # dev only: needs access to the host Docker socket
+    volumes:
+      - ../backend:/app
+      - /app/.venv
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  # frontend: added in Phase 5.
+
+volumes:
+  pgdata:

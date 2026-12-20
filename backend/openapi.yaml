@@ -1,0 +1,30 @@
+openapi: 3.0.3
+info:
+  title: BuildFix AI API
+  version: 0.1.0
+paths:
+  /api/v1/health/:
+    get:
+      operationId: v1_health_retrieve
+      description: Liveness + database check, used by the load balancer. No auth,
+        no secrets.
+      tags:
+      - v1
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+components: {}
