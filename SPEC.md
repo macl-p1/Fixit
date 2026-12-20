@@ -83,6 +83,7 @@ Requirements:
 - Restricted network: dependency install only; tests run with `--network=none`.
 - Workspaces are deleted afterwards.
 - Docker alone is not a complete security boundary. Before accepting arbitrary public repositories, move the sandbox to a dedicated host and add stronger isolation (e.g. gVisor).
+- **The Docker socket is root-equivalent access to its host.** Only the sandbox worker mounts it; the API and agent worker never do. Treat the sandbox worker's host as privileged. Until execution moves to a dedicated hardened host, run only repositories you trust (your own, or a demo repo).
 
 ### 3.7 Pull requests
 On success: create branch `buildfix/<investigation-id>-<short-sha>`, commit, push, open a PR with the failure summary, root cause, fix explanation and test results. Never auto-merge, never push to existing branches.
@@ -110,6 +111,8 @@ fetch_failure_logs → analyze_logs → retrieve_repository_context → identify
 Unhandled error in any node → finalize_investigation (failed)
 ```
 
+**Interim (Phase 2):** there's no sandbox yet, so the graph stops after a patch passes the patch rules and `git apply --check`. The investigation is left in `validating` with the reason "patch ready; awaiting sandbox validation". Retries in Phase 2 cover only patches that are rejected or don't apply. Phase 3 adds the validation nodes after this point.
+
 ### 4.2 Typed state
 `investigation_id, repository_id, workflow_run_id, logs, repository_context, error_analysis, root_cause, confidence, proposed_patch, validation_output, validation_status, retry_count, pull_request_url, final_status`.
 
@@ -118,6 +121,8 @@ Unhandled error in any node → finalize_investigation (failed)
 - Tools given to the model are **read-only** inspection of the checked-out workspace (list files, read file, search). The model never gets tools that write files, run commands, or call GitHub. Code decides every action.
 - Logs and repository content are untrusted input (prompt injection): passed in delimited blocks; instructions inside them are ignored.
 - Secrets are redacted from logs before they reach the LLM, the database or application logs.
+- Tool use is bounded: at most 15 tool calls per investigation, capped output per call, paths confined to the workspace.
+- Repository files come from the GitHub tarball at the failing commit, extracted into a temporary workspace with traversal, symlink and size checks. Nothing from the repo is executed outside the sandbox. `git apply --check` (our binary, no shell, no hooks) only checks that a diff applies.
 - Every node writes an `AgentExecution` row (status, timing, error, token usage).
 - Graph state is checkpointed in Postgres so investigations survive restarts.
 
@@ -212,6 +217,7 @@ One EC2 instance running Docker Compose:
 - HTTPS everywhere; RDS/S3 encryption at rest.
 - GitHub App private key and LLM keys only in env/SSM; never logged, never in prompts, never in the sandbox. Installation tokens are short-lived and never stored.
 - Validate all API inputs; rate-limit auth endpoints and the webhook.
+- Outbound HTTP from workers goes only to allowlisted hosts (GitHub API, codeload, GitHub's log-storage redirect hosts, OpenAI). Downloads have size caps.
 - Sandbox restrictions (§3.6). PRs only from validated patches; never merge.
 - Loop guard: ignore failed runs on `buildfix/*` branches, runs triggered by our bot, and runs from forks.
 
@@ -226,9 +232,9 @@ One EC2 instance running Docker Compose:
 |---|---|---|
 | 0 | Project structure | uv, Django skeleton, Celery queues, Docker Compose, CI (done) |
 | 1 | Backend foundation | Postgres, auth, models, status machine, basic REST APIs, tests |
-| 2 | Agent | LangGraph, log analysis, root cause, repo context, patch generation |
+| 2 | Agent | LangGraph, GitHub log + repo retrieval, log analysis, root cause, patch generation, Celery status tracking (no sandbox, no PRs) |
 | 3 | Validation | Docker sandbox, patch application, pytest, retry logic |
-| 4 | GitHub integration | GitHub App, repo connection, webhooks, log retrieval, PR creation |
+| 4 | GitHub integration | Install flow, repo connection, webhooks, PR creation (log retrieval lands in Phase 2) |
 | 5 | Frontend | Next.js dashboard, repositories, investigation detail, status polling |
 | 6 | Deployment | Docker Compose on EC2, RDS, S3, ECR, IAM, CloudWatch |
 | 7 | Hardening | Sandbox security, rate limiting, failure handling, demo repo, docs |

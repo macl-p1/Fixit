@@ -13,15 +13,19 @@ backend/                    Django project (uv-managed, Python 3.12)
     core/                   health endpoint, pagination, smoke tasks
     accounts/               email-login User, auth API (csrf/register/login/logout/me)
     organizations/          Organization, OrganizationMember, scoping helpers (scoping.py, services.py)
-    github_integration/     GitHubInstallation; App client, install flow, webhooks (Phase 4)
+    github_integration/     GitHubInstallation; App client (client.py, Phase 2); install flow,
+                            webhooks (Phase 4)
     repositories/           Repository + API
     investigations/         Investigation, StatusChange, ProposedFix, AgentExecution,
                             status machine (status.py), API, dashboard
     pull_requests/          PullRequest + API
-    agent_service/          LangGraph agent (Phase 2)
+    agent_service/          LangGraph agent (Phase 2): llm/, nodes/, prompts/, graph.py, state.py,
+                            schemas.py, redact.py, log_parser.py, workspace.py, tools.py,
+                            patching.py, tasks.py, management/commands/investigate_run.py
     sandbox_service/        Docker sandbox (Phase 3)
   tests/                    pytest suite + factories.py
 frontend/                   Next.js (Phase 5)
+evals/fixtures/             seeded-failure repos + recorded CI logs for `make eval` (Phase 2)
 infra/                      docker-compose.yml (dev); EC2 deployment files (Phase 6)
 .claude/skills/             vendored skills: TDD, systematic debugging, branch finishing, webapp testing
 ```
@@ -46,11 +50,12 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 ## Invariants (a change that weakens one is wrong even if tests pass)
 
-1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue.
+1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply --check` (argument list, no shell, timeout), and nothing else.
 2. **Secrets stay out:** GitHub App key, installation tokens and LLM keys never go into prompts, logs, DB rows, exceptions or sandbox containers.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.
 5. **Every patch passes the patch rules (SPEC §3.5), `git apply --check`, and sandbox validation before a PR.**
+   Outbound HTTP goes through the allowlisted GitHub client or the OpenAI SDK only; downloads are size-capped.
 6. **Logs and test output are redacted** before reaching the LLM, DB or app logs.
 7. **Tenant isolation:** API querysets go through `OrgScopedMixin` / `scope_to_user`. Never fetch by a URL id without scoping.
 8. **Status changes only via `apps/investigations/status.transition()`**, which validates the edge, persists a `StatusChange`, and enforces the 3-attempt limit. Every investigation ends in `completed`, `failed` or `unable_to_fix`.
