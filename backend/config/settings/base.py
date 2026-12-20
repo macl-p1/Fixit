@@ -28,6 +28,11 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "apps.core",
     "apps.accounts",
+    "apps.organizations",
+    "apps.github_integration",
+    "apps.repositories",
+    "apps.investigations",
+    "apps.pull_requests",
 ]
 
 MIDDLEWARE = [
@@ -98,7 +103,9 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.CursorPagination",
+    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": {"auth": env("AUTH_THROTTLE_RATE", default="10/min")},
+    "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.IdCursorPagination",
     "PAGE_SIZE": 25,
 }
 
@@ -106,6 +113,21 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "BuildFix AI API",
     "VERSION": "0.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    # Stable enum names for the generated frontend types.
+    "ENUM_NAME_OVERRIDES": {
+        "InvestigationStatusEnum": "apps.investigations.models.InvestigationStatus",
+        "ValidationStatusEnum": "apps.investigations.models.ValidationStatus",
+        "ExecutionStatusEnum": "apps.investigations.models.ExecutionStatus",
+        "PullRequestStatusEnum": "apps.pull_requests.models.PullRequestStatus",
+    },
+}
+
+# Cache (throttle counters, short-lived data)
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": env("REDIS_URL", default="redis://localhost:6379/0"),
+    }
 }
 
 # Celery
@@ -120,6 +142,10 @@ CELERY_TASK_TIME_LIMIT = env.int("CELERY_TASK_TIME_LIMIT", default=30 * 60)
 BUILDFIX_LLM_PROVIDER = env("BUILDFIX_LLM_PROVIDER", default="openai")
 BUILDFIX_LLM_MODEL = env("BUILDFIX_LLM_MODEL", default="gpt-5")
 OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
+
+# Agent limits (SPEC §3.4, §3.7)
+BUILDFIX_MAX_PATCH_ATTEMPTS = env.int("BUILDFIX_MAX_PATCH_ATTEMPTS", default=3)
+BUILDFIX_MIN_CONFIDENCE = env.float("BUILDFIX_MIN_CONFIDENCE", default=0.5)
 
 LOGGING = {
     "version": 1,

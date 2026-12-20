@@ -63,9 +63,11 @@ exclude = ["migrations/"]
 module = ["environ.*", "factory.*", "docker.*"]
 ignore_missing_imports = true
 
+# factory_boy factories aren't typed (calling one returns the model, mypy thinks it returns
+# the factory), so test modules are not type-checked. App code stays strict.
 [[tool.mypy.overrides]]
 module = ["tests.*"]
-disallow_untyped_defs = false
+ignore_errors = true
 
 [tool.django-stubs]
 django_settings_module = "config.settings.test"

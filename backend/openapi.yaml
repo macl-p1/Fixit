@@ -3,13 +3,149 @@ info:
   title: BuildFix AI API
   version: 0.1.0
 paths:
-  /api/v1/health/:
+  /api/auth/csrf/:
     get:
-      operationId: v1_health_retrieve
+      operationId: auth_csrf_retrieve
+      description: Sets the csrftoken cookie. The frontend calls this once before
+        any POST.
+      tags:
+      - auth
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/auth/login/:
+    post:
+      operationId: auth_login_create
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Login'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Login'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Login'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+  /api/auth/logout/:
+    post:
+      operationId: auth_logout_create
+      tags:
+      - auth
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/auth/me/:
+    get:
+      operationId: auth_me_retrieve
+      tags:
+      - auth
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+    patch:
+      operationId: auth_me_partial_update
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedUser'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedUser'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedUser'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+  /api/auth/register/:
+    post:
+      operationId: auth_register_create
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Register'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Register'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Register'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+  /api/dashboard/:
+    get:
+      operationId: dashboard_retrieve
+      parameters:
+      - in: query
+        name: organization
+        schema:
+          type: integer
+      tags:
+      - dashboard
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+          description: ''
+  /api/health/:
+    get:
+      operationId: health_retrieve
       description: Liveness + database check, used by the load balancer. No auth,
         no secrets.
       tags:
-      - v1
+      - health
       security:
       - {}
       responses:
@@ -27,4 +163,844 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
-components: {}
+  /api/investigations/:
+    get:
+      operationId: investigations_list
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - name: cursor
+        required: false
+        in: query
+        description: The pagination cursor value.
+        schema:
+          type: string
+      - in: query
+        name: organization
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - in: query
+        name: repository
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - analyzing
+          - completed
+          - creating_pr
+          - failed
+          - fetching_logs
+          - generating_patch
+          - pending
+          - retrying
+          - unable_to_fix
+          - validating
+      tags:
+      - investigations
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedInvestigationListList'
+          description: ''
+  /api/investigations/{id}/:
+    get:
+      operationId: investigations_retrieve
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this investigation.
+        required: true
+      tags:
+      - investigations
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationDetail'
+          description: ''
+  /api/investigations/{id}/logs/:
+    get:
+      operationId: investigations_logs_retrieve
+      description: Failure logs and the agent's per-node execution records.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this investigation.
+        required: true
+      tags:
+      - investigations
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationLogs'
+          description: ''
+  /api/pull-requests/:
+    get:
+      operationId: pull_requests_list
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - name: cursor
+        required: false
+        in: query
+        description: The pagination cursor value.
+        schema:
+          type: string
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      tags:
+      - pull-requests
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPullRequestList'
+          description: ''
+  /api/pull-requests/{id}/:
+    get:
+      operationId: pull_requests_retrieve
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this pull request.
+        required: true
+      tags:
+      - pull-requests
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequest'
+          description: ''
+  /api/repositories/:
+    get:
+      operationId: repositories_list
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - name: cursor
+        required: false
+        in: query
+        description: The pagination cursor value.
+        schema:
+          type: string
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      tags:
+      - repositories
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRepositoryList'
+          description: ''
+  /api/repositories/{id}/:
+    get:
+      operationId: repositories_retrieve
+      description: |-
+        Subclasses set ``base_queryset`` and ``org_path``; get_queryset() is always scoped.
+
+        Optional ``?organization=<id>`` narrows to one of the user's orgs.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this repository.
+        required: true
+      tags:
+      - repositories
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Repository'
+          description: ''
+components:
+  schemas:
+    AgentExecution:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        node_name:
+          type: string
+          maxLength: 64
+        attempt_number:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        status:
+          $ref: '#/components/schemas/ExecutionStatusEnum'
+        input_summary:
+          type: string
+        output_summary:
+          type: string
+        error:
+          type: string
+        token_usage: {}
+        started_at:
+          type: string
+          format: date-time
+          readOnly: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        duration_ms:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+          nullable: true
+      required:
+      - id
+      - node_name
+      - started_at
+    Dashboard:
+      type: object
+      properties:
+        connected_repositories:
+          type: integer
+        total_investigations:
+          type: integer
+        successful_fixes:
+          type: integer
+        failed_investigations:
+          type: integer
+        in_progress:
+          type: integer
+        pull_requests_created:
+          type: integer
+        by_status:
+          type: object
+          additionalProperties:
+            type: integer
+        recent_activity:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvestigationList'
+      required:
+      - by_status
+      - connected_repositories
+      - failed_investigations
+      - in_progress
+      - pull_requests_created
+      - recent_activity
+      - successful_fixes
+      - total_investigations
+    ExecutionStatusEnum:
+      enum:
+      - running
+      - succeeded
+      - failed
+      type: string
+      description: |-
+        * `running` - Running
+        * `succeeded` - Succeeded
+        * `failed` - Failed
+    InvestigationDetail:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        repository:
+          allOf:
+          - $ref: '#/components/schemas/RepositoryRef'
+          readOnly: true
+        workflow_name:
+          type: string
+          maxLength: 255
+        branch:
+          type: string
+          maxLength: 255
+        commit_sha:
+          type: string
+          maxLength: 40
+        status:
+          $ref: '#/components/schemas/InvestigationStatusEnum'
+        status_reason:
+          type: string
+          maxLength: 500
+        error_type:
+          type: string
+          maxLength: 100
+        confidence:
+          type: number
+          format: double
+          nullable: true
+        retry_count:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        pull_request:
+          allOf:
+          - $ref: '#/components/schemas/PullRequestRef'
+          readOnly: true
+          nullable: true
+        workflow_run_id:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+        run_attempt:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        run_url:
+          type: string
+          readOnly: true
+        root_cause:
+          type: string
+        affected_files: {}
+        explanation:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        status_history:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusChange'
+          readOnly: true
+        fixes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProposedFix'
+          readOnly: true
+      required:
+      - branch
+      - commit_sha
+      - created_at
+      - fixes
+      - id
+      - pull_request
+      - repository
+      - run_url
+      - status_history
+      - workflow_name
+      - workflow_run_id
+    InvestigationList:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        repository:
+          allOf:
+          - $ref: '#/components/schemas/RepositoryRef'
+          readOnly: true
+        workflow_name:
+          type: string
+          maxLength: 255
+        branch:
+          type: string
+          maxLength: 255
+        commit_sha:
+          type: string
+          maxLength: 40
+        status:
+          $ref: '#/components/schemas/InvestigationStatusEnum'
+        status_reason:
+          type: string
+          maxLength: 500
+        error_type:
+          type: string
+          maxLength: 100
+        confidence:
+          type: number
+          format: double
+          nullable: true
+        retry_count:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        pull_request:
+          allOf:
+          - $ref: '#/components/schemas/PullRequestRef'
+          readOnly: true
+          nullable: true
+      required:
+      - branch
+      - commit_sha
+      - created_at
+      - id
+      - pull_request
+      - repository
+      - workflow_name
+    InvestigationLogs:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        failure_logs:
+          type: string
+        executions:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentExecution'
+          readOnly: true
+      required:
+      - executions
+      - id
+    InvestigationStatusEnum:
+      enum:
+      - pending
+      - fetching_logs
+      - analyzing
+      - generating_patch
+      - validating
+      - retrying
+      - creating_pr
+      - completed
+      - failed
+      - unable_to_fix
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `fetching_logs` - Fetching logs
+        * `analyzing` - Analyzing
+        * `generating_patch` - Generating patch
+        * `validating` - Validating
+        * `retrying` - Retrying
+        * `creating_pr` - Creating PR
+        * `completed` - Completed
+        * `failed` - Failed
+        * `unable_to_fix` - Unable to fix
+    Login:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          writeOnly: true
+      required:
+      - email
+      - password
+    Membership:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+      required:
+      - id
+      - name
+    PaginatedInvestigationListList:
+      type: object
+      required:
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cD00ODY%3D"
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cj0xJnA9NDg3
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvestigationList'
+    PaginatedPullRequestList:
+      type: object
+      required:
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cD00ODY%3D"
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cj0xJnA9NDg3
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequest'
+    PaginatedRepositoryList:
+      type: object
+      required:
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cD00ODY%3D"
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?cursor=cj0xJnA9NDg3
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Repository'
+    PatchedUser:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        email:
+          type: string
+          format: email
+          readOnly: true
+          title: Email address
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        organizations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Membership'
+          readOnly: true
+    ProposedFix:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        attempt_number:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        patch:
+          type: string
+        explanation:
+          type: string
+        files_changed: {}
+        validation_status:
+          $ref: '#/components/schemas/ValidationStatusEnum'
+        validation_output:
+          type: string
+        exit_code:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - attempt_number
+      - created_at
+      - id
+    PullRequest:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        investigation:
+          type: integer
+          readOnly: true
+        repository:
+          allOf:
+          - $ref: '#/components/schemas/RepositoryRef'
+          readOnly: true
+        number:
+          type: integer
+          readOnly: true
+        url:
+          type: string
+          format: uri
+          readOnly: true
+        branch_name:
+          type: string
+          readOnly: true
+        base_branch:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/PullRequestStatusEnum'
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - base_branch
+      - branch_name
+      - created_at
+      - id
+      - investigation
+      - number
+      - repository
+      - status
+      - url
+    PullRequestRef:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        number:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        url:
+          type: string
+          format: uri
+          maxLength: 200
+        status:
+          $ref: '#/components/schemas/PullRequestStatusEnum'
+      required:
+      - id
+      - number
+      - url
+    PullRequestStatusEnum:
+      enum:
+      - open
+      - merged
+      - closed
+      type: string
+      description: |-
+        * `open` - Open
+        * `merged` - Merged
+        * `closed` - Closed
+    Register:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          writeOnly: true
+      required:
+      - email
+      - password
+    Repository:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        organization:
+          type: integer
+        github_repository_id:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+        name:
+          type: string
+          maxLength: 100
+        full_name:
+          type: string
+          maxLength: 200
+        default_branch:
+          type: string
+          maxLength: 255
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - full_name
+      - github_repository_id
+      - id
+      - name
+      - organization
+    RepositoryRef:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        full_name:
+          type: string
+          maxLength: 200
+      required:
+      - full_name
+      - id
+    RoleEnum:
+      enum:
+      - owner
+      - admin
+      - developer
+      type: string
+      description: |-
+        * `owner` - Owner
+        * `admin` - Admin
+        * `developer` - Developer
+    StatusChange:
+      type: object
+      properties:
+        from_status:
+          $ref: '#/components/schemas/InvestigationStatusEnum'
+        to_status:
+          $ref: '#/components/schemas/InvestigationStatusEnum'
+        reason:
+          type: string
+          maxLength: 500
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - from_status
+      - to_status
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        email:
+          type: string
+          format: email
+          readOnly: true
+          title: Email address
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        organizations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Membership'
+          readOnly: true
+      required:
+      - created_at
+      - email
+      - id
+      - organizations
+    ValidationStatusEnum:
+      enum:
+      - pending
+      - passed
+      - failed
+      - patch_failed
+      - rejected
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `passed` - Passed
+        * `failed` - Tests failed
+        * `patch_failed` - Patch did not apply
+        * `rejected` - Rejected by patch rules
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sessionid

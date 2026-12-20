@@ -1,0 +1,97 @@
+from typing import Any
+
+from django.db import models
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    extend_schema,
+    extend_schema_view,
+    inline_serializer,
+)
+from rest_framework import serializers
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.serializers import BaseSerializer
+from rest_framework.views import APIView
+
+from apps.organizations.scoping import OrgScopedReadOnlyViewSet, int_param
+
+from .models import Investigation, InvestigationStatus
+from .serializers import (
+    InvestigationDetailSerializer,
+    InvestigationListSerializer,
+    InvestigationLogsSerializer,
+)
+from .services import dashboard_summary
+
+
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            OpenApiParameter("repository", int),
+            OpenApiParameter("status", str, enum=InvestigationStatus.values),
+            OpenApiParameter("organization", int),
+        ]
+    )
+)
+class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
+    base_queryset = Investigation.objects.select_related("repository", "pull_request")
+    org_path = "repository__organization"
+
+    def get_serializer_class(self) -> type[BaseSerializer[Any]]:
+        if self.action == "list":
+            return InvestigationListSerializer
+        if self.action == "logs":
+            return InvestigationLogsSerializer
+        return InvestigationDetailSerializer
+
+    def get_queryset(self) -> models.QuerySet[Investigation]:
+        qs = super().get_queryset()
+        if self.action == "retrieve":
+            return qs.prefetch_related("status_changes", "fixes")
+        if self.action == "logs":
+            return qs.prefetch_related("executions")
+        if self.action != "list":
+            return qs
+        repo_id = int_param(self.request, "repository")
+        if repo_id is not None:
+            qs = qs.filter(repository_id=repo_id)
+        status_filter = self.request.query_params.get("status")
+        if status_filter:
+            if status_filter not in InvestigationStatus.values:
+                raise ValidationError({"status": "Unknown status."})
+            qs = qs.filter(status=status_filter)
+        return qs
+
+    @action(detail=True, methods=["get"])
+    def logs(self, request: Request, pk: str | None = None) -> Response:
+        """Failure logs and the agent's per-node execution records."""
+        return Response(InvestigationLogsSerializer(self.get_object()).data)
+
+
+DashboardSerializer = inline_serializer(
+    "Dashboard",
+    {
+        "connected_repositories": serializers.IntegerField(),
+        "total_investigations": serializers.IntegerField(),
+        "successful_fixes": serializers.IntegerField(),
+        "failed_investigations": serializers.IntegerField(),
+        "in_progress": serializers.IntegerField(),
+        "pull_requests_created": serializers.IntegerField(),
+        "by_status": serializers.DictField(child=serializers.IntegerField()),
+        "recent_activity": InvestigationListSerializer(many=True),
+    },
+)
+
+
+class DashboardView(APIView):
+    @extend_schema(
+        parameters=[OpenApiParameter("organization", int)], responses={200: DashboardSerializer}
+    )
+    def get(self, request: Request) -> Response:
+        summary = dashboard_summary(request.user, int_param(request, "organization"))
+        summary["recent_activity"] = InvestigationListSerializer(
+            summary["recent_activity"], many=True
+        ).data
+        return Response(summary)

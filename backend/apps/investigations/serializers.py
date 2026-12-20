@@ -1,0 +1,103 @@
+from rest_framework import serializers
+
+from apps.pull_requests.serializers import PullRequestRefSerializer
+from apps.repositories.serializers import RepositoryRefSerializer
+
+from .models import AgentExecution, Investigation, ProposedFix, StatusChange
+
+
+class InvestigationListSerializer(serializers.ModelSerializer[Investigation]):
+    repository = RepositoryRefSerializer(read_only=True)
+    pull_request = PullRequestRefSerializer(read_only=True, allow_null=True)
+
+    class Meta:
+        model = Investigation
+        fields: tuple[str, ...] = (
+            "id",
+            "repository",
+            "workflow_name",
+            "branch",
+            "commit_sha",
+            "status",
+            "status_reason",
+            "error_type",
+            "confidence",
+            "retry_count",
+            "created_at",
+            "completed_at",
+            "pull_request",
+        )
+
+
+class StatusChangeSerializer(serializers.ModelSerializer[StatusChange]):
+    class Meta:
+        model = StatusChange
+        fields = ("from_status", "to_status", "reason", "created_at")
+
+
+class ProposedFixSerializer(serializers.ModelSerializer[ProposedFix]):
+    class Meta:
+        model = ProposedFix
+        fields = (
+            "id",
+            "attempt_number",
+            "patch",
+            "explanation",
+            "files_changed",
+            "validation_status",
+            "validation_output",
+            "exit_code",
+            "created_at",
+        )
+
+
+class InvestigationDetailSerializer(InvestigationListSerializer):
+    run_url = serializers.SerializerMethodField()
+    status_history = StatusChangeSerializer(source="status_changes", many=True, read_only=True)
+    fixes = ProposedFixSerializer(many=True, read_only=True)
+
+    class Meta(InvestigationListSerializer.Meta):
+        fields = (
+            *InvestigationListSerializer.Meta.fields,
+            "workflow_run_id",
+            "run_attempt",
+            "run_url",
+            "root_cause",
+            "affected_files",
+            "explanation",
+            "started_at",
+            "status_history",
+            "fixes",
+        )
+
+    def get_run_url(self, obj: Investigation) -> str:
+        return (
+            f"https://github.com/{obj.repository.full_name}/actions/runs/"
+            f"{obj.workflow_run_id}/attempts/{obj.run_attempt}"
+        )
+
+
+class AgentExecutionSerializer(serializers.ModelSerializer[AgentExecution]):
+    class Meta:
+        model = AgentExecution
+        fields = (
+            "id",
+            "node_name",
+            "attempt_number",
+            "status",
+            "input_summary",
+            "output_summary",
+            "error",
+            "token_usage",
+            "started_at",
+            "finished_at",
+            "duration_ms",
+        )
+
+
+class InvestigationLogsSerializer(serializers.ModelSerializer[Investigation]):
+    executions = AgentExecutionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Investigation
+        fields = ("id", "failure_logs", "executions")

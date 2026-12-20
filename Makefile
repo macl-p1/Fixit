@@ -11,7 +11,7 @@ help: ## Show this help
 env: ## Create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
 
-up: env ## Start the dev stack (postgres, redis, api, agent-worker, sandbox-worker)
+up: env ## Start the dev stack (postgres, redis, api, worker, sandbox-worker)
 	$(COMPOSE) up -d --build
 
 down: ## Stop the dev stack

@@ -1,0 +1,147 @@
+from django.db import models
+
+from apps.repositories.models import Repository
+
+
+class InvestigationStatus(models.TextChoices):
+    PENDING = "pending", "Pending"
+    FETCHING_LOGS = "fetching_logs", "Fetching logs"
+    ANALYZING = "analyzing", "Analyzing"
+    GENERATING_PATCH = "generating_patch", "Generating patch"
+    VALIDATING = "validating", "Validating"
+    RETRYING = "retrying", "Retrying"
+    CREATING_PR = "creating_pr", "Creating PR"
+    COMPLETED = "completed", "Completed"
+    FAILED = "failed", "Failed"
+    UNABLE_TO_FIX = "unable_to_fix", "Unable to fix"
+
+
+class Investigation(models.Model):
+    """One failed workflow run and everything the agent did about it (SPEC §3.3)."""
+
+    repository = models.ForeignKey(
+        Repository, on_delete=models.CASCADE, related_name="investigations"
+    )
+    workflow_run_id = models.BigIntegerField()
+    run_attempt = models.PositiveIntegerField(default=1)
+    workflow_name = models.CharField(max_length=255)
+    branch = models.CharField(max_length=255)
+    commit_sha = models.CharField(max_length=40)
+    failure_logs = models.TextField(blank=True)  # redacted before saving
+
+    # Only change via apps.investigations.status.transition() (CLAUDE.md conventions).
+    status = models.CharField(
+        max_length=20, choices=InvestigationStatus.choices, default=InvestigationStatus.PENDING
+    )
+    status_reason = models.CharField(max_length=500, blank=True)
+
+    # Structured root cause analysis (SPEC §3.4)
+    error_type = models.CharField(max_length=100, blank=True)
+    root_cause = models.TextField(blank=True)
+    affected_files = models.JSONField(default=list, blank=True)
+    explanation = models.TextField(blank=True)
+    confidence = models.FloatField(null=True, blank=True)
+
+    retry_count = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        constraints = (
+            # One investigation per workflow run, however many times GitHub delivers it.
+            models.UniqueConstraint(
+                fields=("repository", "workflow_run_id"), name="unique_investigation_per_run"
+            ),
+        )
+        indexes = (models.Index(fields=("status",)), models.Index(fields=("created_at",)))
+
+    def __str__(self) -> str:
+        return f"{self.repository} run {self.workflow_run_id} [{self.status}]"
+
+
+class StatusChange(models.Model):
+    """Every status transition, persisted (SPEC §7)."""
+
+    investigation = models.ForeignKey(
+        Investigation, on_delete=models.CASCADE, related_name="status_changes"
+    )
+    from_status = models.CharField(max_length=20, choices=InvestigationStatus.choices)
+    to_status = models.CharField(max_length=20, choices=InvestigationStatus.choices)
+    reason = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("investigation", "id")
+
+    def __str__(self) -> str:
+        return f"{self.from_status} -> {self.to_status}"
+
+
+class ValidationStatus(models.TextChoices):
+    PENDING = "pending", "Pending"
+    PASSED = "passed", "Passed"
+    FAILED = "failed", "Tests failed"
+    PATCH_FAILED = "patch_failed", "Patch did not apply"
+    REJECTED = "rejected", "Rejected by patch rules"
+
+
+class ProposedFix(models.Model):
+    """One patch-generation attempt and its validation result."""
+
+    investigation = models.ForeignKey(Investigation, on_delete=models.CASCADE, related_name="fixes")
+    attempt_number = models.PositiveSmallIntegerField()
+    patch = models.TextField(blank=True)  # unified diff
+    explanation = models.TextField(blank=True)
+    files_changed = models.JSONField(default=list, blank=True)
+    validation_status = models.CharField(
+        max_length=16, choices=ValidationStatus.choices, default=ValidationStatus.PENDING
+    )
+    validation_output = models.TextField(blank=True)  # redacted stdout/stderr tail
+    exit_code = models.IntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("investigation", "attempt_number")
+        verbose_name_plural = "proposed fixes"
+        constraints = (
+            models.UniqueConstraint(
+                fields=("investigation", "attempt_number"), name="unique_fix_attempt"
+            ),
+        )
+
+    def __str__(self) -> str:
+        return f"fix #{self.attempt_number} for investigation {self.investigation_id}"
+
+
+class ExecutionStatus(models.TextChoices):
+    RUNNING = "running", "Running"
+    SUCCEEDED = "succeeded", "Succeeded"
+    FAILED = "failed", "Failed"
+
+
+class AgentExecution(models.Model):
+    """One agent node run. Summaries only: never secrets or full file contents."""
+
+    investigation = models.ForeignKey(
+        Investigation, on_delete=models.CASCADE, related_name="executions"
+    )
+    node_name = models.CharField(max_length=64)
+    attempt_number = models.PositiveSmallIntegerField(default=1)
+    status = models.CharField(
+        max_length=10, choices=ExecutionStatus.choices, default=ExecutionStatus.RUNNING
+    )
+    input_summary = models.TextField(blank=True)
+    output_summary = models.TextField(blank=True)
+    error = models.TextField(blank=True)
+    token_usage = models.JSONField(default=dict, blank=True)
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("investigation", "id")
+
+    def __str__(self) -> str:
+        return f"{self.node_name} ({self.status})"

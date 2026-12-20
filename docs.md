@@ -4,6 +4,46 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 1 — Backend foundation (2026-12-20)
+
+### What was done
+- **Spec switched to the lean MVP (SPEC v2).** The owner supplied a simpler spec mid-phase: single EC2 + Docker Compose, no ECS/ALB/NAT/ElastiCache/X-Ray/OpenTelemetry. SPEC.md, PLAN.md, CLAUDE.md, README and the architecture diagram were rewritten to match. The LLM stays OpenAI, per the owner's earlier instruction.
+- **Auth API** (`apps/accounts`): `GET /api/auth/csrf/`, `POST register/login/logout`, `GET/PATCH me`. Django session auth with CSRF enforced on login and register too (login-CSRF protection), Argon2 hashing, Django password validators, the same error for an unknown email and a wrong password, and a 10/min rate limit on login/register. Registering creates a personal organization with the user as owner.
+- **Organizations** (`apps/organizations`): `Organization`, `OrganizationMember` (owner/admin/developer). Tenancy helpers `scope_to_user()` and `OrgScopedMixin`, so every API queryset is filtered to the user's organizations; other orgs' objects return 404.
+- **Models** (SPEC §5.1): `GitHubInstallation`, `Repository`, `Investigation` (with structured root-cause fields `error_type, root_cause, affected_files, explanation, confidence`), `StatusChange`, `ProposedFix` (unified-diff patch, validation status/output/exit code), `PullRequest`, `AgentExecution`. Constraints: one investigation per workflow run, one fix per attempt number, one PR per investigation, unique GitHub IDs.
+- **Status machine** (`apps/investigations/status.py`): the 10 statuses from SPEC §7. `transition()` refuses edges that aren't allowed, is compare-and-set (two workers can't both move one investigation), writes a `StatusChange` row for every transition, sets started/completed timestamps, and enforces at most 3 patch attempts.
+- **Read APIs**: `/api/repositories/`, `/api/investigations/` (filters `repository`, `status`, `organization`; detail with status history and fixes; `/logs/` with failure logs and agent executions), `/api/pull-requests/`, `/api/dashboard/` (connected repos, totals, successful/failed/in-progress, PRs, recent activity). Cursor pagination, newest first.
+- **Django admin** for every model; investigation status is read-only there.
+- Redis-backed cache (for rate-limit counters) in dev/prod; in-memory cache in tests.
+
+### Verified
+- 158 tests pass on SQLite and on Postgres. They were written test-first (TDD skill) and cover every allowed and forbidden status edge, the retry limit, a stale concurrent transition, CSRF enforcement, rate limiting, no account enumeration, cross-org isolation on every endpoint, pagination, and admin pages.
+- `ruff`, `mypy --strict` (app code) and `makemigrations --check` are clean. The OpenAPI schema validates with no warnings.
+- Live on the Docker stack: migrate → CSRF → register → `/api/dashboard/` and `/api/investigations/` with the session cookie.
+
+### What changed from the plan/spec
+- **API base path is `/api/`**, not `/api/v1/`; the health check is now `/api/health/`.
+- **Apps renamed and trimmed** to the new spec: `github` → `github_integration`; `PullRequest` moved to `apps/pull_requests`; `apps/dashboard` folded into `investigations`. Removed as overkill for the MVP: `RepositorySettings`, `GitHubAccount`, `WebhookDelivery` (comes back in Phase 4 for webhook idempotency), organization member-management endpoints, the per-org quota, and failure-category enums (replaced by free-text `error_type`).
+- **Statuses** now follow SPEC v2 (`fetching_logs, generating_patch, retrying, creating_pr, completed, unable_to_fix`, …), and every transition is persisted as a `StatusChange`.
+- **Duplicate rule** is one investigation per workflow run (repository + run ID), not per run attempt.
+- **Patches** are unified diffs checked with `git apply --check`, replacing the earlier search/replace design. The model may use **read-only** repo inspection tools.
+- `POST /api/investigations/{id}/retry/` moves to Phase 3, where retry logic lives.
+- The Compose service `agent-worker` is renamed `worker`.
+- Migrations were regenerated from scratch. Nothing had been deployed, and the dev DB only had Phase 0 tables.
+- mypy skips `tests/`, because factory_boy factories aren't typed. App code stays strict.
+- Pre-commit hooks call `backend/.venv/bin/{ruff,mypy}` directly, so they work without `uv` on PATH.
+
+### New
+- **Files:** `apps/{organizations,github_integration,repositories,investigations,pull_requests}/`, `apps/accounts/{services,serializers,views,urls}.py`, `apps/core/pagination.py`, `config/api_urls.py`, `tests/{factories,conftest,test_organizations,test_models,test_status,test_auth_api,test_api,test_admin}.py`.
+- **Settings/env:** `BUILDFIX_MAX_PATCH_ATTEMPTS` (3), `BUILDFIX_MIN_CONFIDENCE` (0.5), `AUTH_THROTTLE_RATE` (10/min), Redis `CACHES`, named OpenAPI enums.
+- **Skills** vendored in `.claude/skills/`: test-driven-development, systematic-debugging, finishing-a-development-branch (obra/superpowers, MIT) and webapp-testing (anthropics/skills, Apache-2.0).
+- No new runtime dependencies.
+
+### Next: Phase 2 (Agent)
+LLM client (OpenAI), log redaction and parsing, typed agent state, read-only repo tools, the analysis and patch nodes, LangGraph with a Postgres checkpointer, and fixture repos for evaluation.
+
+---
+
 ## Phase 0 — Scaffolding & dev environment (2026-12-20)
 
 ### What was done
