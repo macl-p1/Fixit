@@ -88,3 +88,45 @@ def test_check_patch_runs_rules_before_git(ws: Workspace) -> None:
     bad = diff(".github/workflows/ci.yml", "on: push", "on: pull_request")
     assert "CI configuration" in check_patch(ws, bad).reason
     assert check_patch(ws, GOOD_PATCH).ok
+
+
+def test_normalize_patch_fixes_hunk_counts(ws: Workspace) -> None:
+    from apps.agent_service.patching import normalize_patch
+
+    wrong = GOOD_PATCH.replace("@@ -1,2 +1,2 @@", "@@ -1,4 +1,4 @@")
+    fixed = normalize_patch(wrong)
+    assert "@@ -1,2 +1,2 @@" in fixed
+    assert fixed.endswith("\n")
+    assert normalize_patch(GOOD_PATCH) == GOOD_PATCH
+
+
+def test_normalized_patch_applies_with_plain_git(ws: Workspace) -> None:
+    """Without --recount, as a developer or Phase 3/4 would apply it."""
+    import subprocess
+
+    from apps.agent_service.patching import normalize_patch
+
+    wrong = "\n" + GOOD_PATCH.replace("@@ -1,2 +1,2 @@", "@@ -1,9 +1,1 @@").rstrip("\n")
+    patch_file = ws.root.parent / "p.diff"
+    patch_file.write_text(normalize_patch(wrong))
+    result = subprocess.run(
+        ["git", "apply", "--check", str(patch_file)],
+        cwd=ws.root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_normalize_handles_multiple_hunks_and_new_files() -> None:
+    from apps.agent_service.patching import normalize_patch
+
+    patch = (
+        "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n a\n-b\n+c\n d\n@@ -10,7 +10,7 @@\n k\n+l\n"
+        "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+x = 1\n+y = 2\n"
+    )
+    out = normalize_patch(patch)
+    assert "@@ -1,3 +1,3 @@" in out
+    assert "@@ -10,1 +10,2 @@" in out
+    assert "@@ -0,0 +1,2 @@" in out

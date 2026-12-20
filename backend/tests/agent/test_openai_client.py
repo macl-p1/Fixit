@@ -231,3 +231,30 @@ def test_unparseable_model_output_raises_llm_error() -> None:
     client, _ = make_client([_response([_message('{"error_type": 5}')])])
     with pytest.raises(LLMError, match="could not parse"):
         client.structured(system="S", user="U", schema=Answer, effort="low")
+
+
+def test_api_errors_become_readable_llm_errors() -> None:
+    from apps.agent_service.llm.base import LLMError
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            404,
+            json={
+                "error": {
+                    "message": "The model `gpt-5` has been deprecated",
+                    "type": "invalid_request_error",
+                }
+            },
+        )
+
+    client = OpenAIClient(
+        api_key="sk-test",
+        model="gpt-5",
+        max_retries=0,
+        http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+    )
+    with pytest.raises(LLMError) as excinfo:
+        client.structured(system="S", user="U", schema=Answer, effort="low")
+    message = str(excinfo.value)
+    assert "OpenAI API error 404" in message and "deprecated" in message
+    assert "sk-test" not in message

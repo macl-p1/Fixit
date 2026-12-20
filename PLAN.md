@@ -2,7 +2,7 @@
 
 Companion to [SPEC.md](SPEC.md). One phase at a time: explain the plan, build it with tests, then add an entry to [docs.md](docs.md). Tick tasks as they land.
 
-**Current phase:** Phase 3 — Validation (Phase 2 built 2026-12-20; real-run check waiting on the owner's GitHub App + OpenAI key)
+**Current phase:** Phase 3 — Validation (Phase 2 done 2026-12-20, including the real-run check)
 
 ---
 
@@ -24,7 +24,7 @@ Companion to [SPEC.md](SPEC.md). One phase at a time: explain the plan, build it
 - [x] Admin for all models
 - [x] Tests: models, status machine, auth, API, tenant isolation, admin
 
-## Phase 2 — Agent ✅ (built; real-run check pending owner setup)
+## Phase 2 — Agent ✅
 
 **Goal:** the agent reliably diagnoses a *real* GitHub Actions failure and produces a sensible patch that applies cleanly. No sandbox execution and no PR creation yet.
 
@@ -123,7 +123,7 @@ Dependencies: none new (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, 
 - [x] Celery task + management command
 - [x] Whole-workflow tests
 - [x] Eval fixtures + `make eval`
-- [ ] Real-run check (needs the GitHub App, an OpenAI key and the pushed demo repo)
+- [x] Real-run check: `macl-p1/buildfix-demo` run 50607301957 diagnosed correctly, patch applies and fixes the tests
 - [x] docs.md entry
 
 **Done when:** (a) all tests pass with no network; (b) on the eval fixtures, root-cause `error_type` and affected files are right for ≥ 80% of fixable cases, ≥ 70% produce a patch that passes the rules and `git apply --check`, the environment-only and injection cases end in `unable_to_fix` without following injected instructions; (c) one real GitHub Actions failure on the demo repo is diagnosed correctly and gets a sensible patch, visible through `/api/investigations/{id}/`.
@@ -132,6 +132,7 @@ Dependencies: none new (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, 
 - [ ] `apps/sandbox_service/`: runner image (Python 3.12, non-root, pytest)
 - [ ] Workspace prep: safe extraction, dependency detection, cleanup
 - [ ] Docker run with limits (CPU, memory, PIDs, disk, timeout), cap-drop, no-new-privileges, read-only root, network only for install, `--network=none` for tests
+- [ ] Apply the stored (normalized) patch in the sandbox with plain `git apply`
 - [ ] `validate_patch` and `evaluate_validation` nodes after `validating`; test failures feed `retry_patch` (3-attempt limit shared with Phase 2's apply-check retries)
 - [ ] `POST /api/investigations/{id}/retry/`
 - [ ] Stuck-investigation reaper (Celery beat)
@@ -179,9 +180,10 @@ Dependencies: none new (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, 
 | 2026-12-20 | Status changes only through `transition()`, each recorded as a `StatusChange` |
 | 2026-12-20 | Model gets read-only repo inspection tools only; code performs every action |
 | 2026-12-20 | GitHub log + repo retrieval pulled into Phase 2; Phase 2 runs end in `validating` ("patch ready") until the sandbox lands |
+| 2026-12-20 | Model: `gpt-5.4-mini` (owner's choice; `gpt-5` is deprecated) |
+| 2026-12-20 | Stored patches are normalized (correct hunk counts) so they apply with plain `git apply` |
 | 2026-12-20 | Phase 2 entry point is a management command (`investigate_run`); webhooks reuse its service in Phase 4 |
 
 ## Open questions
-- Which OpenAI model to use (default placeholder `gpt-5`).
 - Domain name and GitHub App name (Phase 4).
 - RDS from day one, or Postgres in Compose first (Phase 6)?

@@ -5,7 +5,7 @@ from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.models import ProposedFix, ValidationStatus
 from apps.investigations.status import max_patch_attempts
 
-from ..patching import PatchCheck, check_patch
+from ..patching import PatchCheck, check_patch, normalize_patch
 from ..prompts import render, untrusted
 from ..redact import redact
 from ..schemas import PatchProposal
@@ -48,13 +48,14 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     )
     ctx.track(result)
     proposal = result.value
+    patch_text = normalize_patch(proposal.patch) if proposal.patch.strip() else proposal.patch
 
-    if redact(proposal.patch) != proposal.patch:
+    if redact(patch_text) != patch_text:
         check = PatchCheck(False, "patch contains what looks like a credential")
     else:
         check = check_patch(
             workspace,
-            proposal.patch,
+            patch_text,
             max_files=5,
             max_lines=200,
             allow_ci=any(p.startswith(".github/") for p in affected),
@@ -70,7 +71,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         investigation=inv,
         attempt_number=attempt,
         defaults={
-            "patch": redact(proposal.patch),
+            "patch": redact(patch_text),
             "explanation": proposal.explanation,
             "files_changed": check.files or proposal.files_changed,
             "validation_status": status,
@@ -80,7 +81,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     ctx.summary = f"attempt {attempt}: {'applies cleanly' if check.ok else check.reason[:200]}"
 
     update: dict[str, Any] = {
-        "proposed_patch": proposal.patch,
+        "proposed_patch": patch_text,
         "patch_ok": check.ok,
         "validation_status": status,
         "validation_output": check.reason,
@@ -99,7 +100,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     else:
         update["patch_feedback"] = (
             f"Your previous patch (attempt {attempt}) was not usable: {check.reason}\n\n"
-            f"Previous patch:\n{proposal.patch[:8000]}"
+            f"Previous patch:\n{patch_text[:8000]}"
         )
     return update
 

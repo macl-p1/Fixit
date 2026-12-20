@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from typing import Any, TypeVar
 
 import httpx2
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI
 from pydantic import BaseModel
 
 from .base import (
@@ -115,6 +115,12 @@ class OpenAIClient:
                 response = self._client.responses.parse(**kwargs)
             except ValueError as exc:  # JSON / schema validation of the model's output
                 raise LLMError(f"could not parse model output: {type(exc).__name__}") from exc
+            except APIStatusError as exc:  # after the SDK's own retries
+                detail = exc.body.get("message", "") if isinstance(exc.body, dict) else ""
+                message = f"OpenAI API error {exc.status_code}: {detail or exc.message}"
+                raise LLMError(message[:300]) from exc
+            except APIConnectionError as exc:
+                raise LLMError(f"could not reach the OpenAI API: {type(exc).__name__}") from exc
             usage = usage.add(_usage(response))
             self._raise_if_unusable(response)
 

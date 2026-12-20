@@ -27,7 +27,15 @@ The LangGraph agent now takes a real failed GitHub Actions run to a diagnosed ro
 - **Mutation checks:** disabling redaction, or the workspace path confinement, makes the security tests fail. The confinement test was strengthened after the first mutation slipped through.
 - **Lint and types:** ruff, `mypy --strict` and `makemigrations --check` are clean.
 - **Live stack:** the worker image has `git` and registers `agent.run_investigation`. A task sent through Redis to the real worker ended `pending → failed` with "Agent is not configured: Set OPENAI_API_KEY…", as expected without credentials.
-- **Not yet done:** the real-run check against a real GitHub failure with real OpenAI. It needs the owner's GitHub App, OpenAI key and the pushed demo repo.
+- **Real-run check (done):** private repo `macl-p1/buildfix-demo` (from `examples/demo-repo`), dev GitHub App `buildfix-dev-75a8` (read-only: Actions, Contents, Metadata) installed on that repo only, model `gpt-5.4-mini`. Failed run `50607301957` went through the real worker path in about 18 s:
+  - `pending → fetching_logs → analyzing → generating_patch → validating`.
+  - Diagnosis: `AssertionError`. `invoice_total()` uses `quantize()`'s default half-even rounding instead of `ROUND_HALF_UP`. Affected file `src/invoicing/totals.py`, confidence 0.98.
+  - Patch: the one-line `quantize(CENT, rounding=ROUND_HALF_UP)`, on the first attempt. Applied to a copy of the repo, it makes all 4 tests pass.
+  - Cost: 6 OpenAI requests, ~9.2k input / 1.6k output / 0.5k reasoning tokens. No secret-like strings in any stored field.
+
+### Found by the real run (fixed)
+- **`gpt-5` is deprecated** for this account, and the run failed with only "NotFoundError" as its reason. OpenAI API errors now become readable `LLMError`s (e.g. "OpenAI API error 404: The model … has been deprecated"), with a test. The default model is now `gpt-5.4-mini`.
+- **The model's hunk headers were wrong** (`@@ -12,4 +12,4 @@` for a 5-line hunk). `git apply --recount` hid this, so the stored patch wouldn't apply with plain `git apply`. Patches are now normalized (`normalize_patch`: correct counts, blank context lines, trailing newline) before the rules, the check and storage, with tests. Investigation 3 in the dev DB still holds the pre-fix patch text.
 
 ### What changed from the plan/spec
 - **New state-machine edge** `fetching_logs → unable_to_fix`, for runs that didn't actually fail or have no failed jobs.
@@ -39,7 +47,7 @@ The LangGraph agent now takes a real failed GitHub Actions run to a diagnosed ro
 
 ### New
 - **Files:** `apps/agent_service/{graph,runner,services,tasks,state,schemas,redact,log_parser,workspace,tools,patching,evals}.py`, `apps/agent_service/llm/{base,openai_client,fake}.py`, `apps/agent_service/nodes/*.py`, `apps/agent_service/prompts/*.md`, `apps/agent_service/management/commands/{investigate_run,eval_agent}.py`, `apps/github_integration/{client,factory}.py`, `evals/`, `examples/demo-repo/`, `tests/agent/*`.
-- **Settings/env:** `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` / `GITHUB_APP_PRIVATE_KEY_PATH`, `BUILDFIX_LLM_REASONING_EFFORT`, `AGENT_MAX_TOOL_CALLS`, `AGENT_MAX_LOG_BYTES`, `AGENT_MAX_TARBALL_BYTES`, `AGENT_TIMEOUT_SECONDS`, `AGENT_CHECKPOINTER`, `AGENT_WORKSPACE_DIR`.
+- **Settings/env:** default `BUILDFIX_LLM_MODEL=gpt-5.4-mini`; `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` / `GITHUB_APP_PRIVATE_KEY_PATH`, `BUILDFIX_LLM_REASONING_EFFORT`, `AGENT_MAX_TOOL_CALLS`, `AGENT_MAX_LOG_BYTES`, `AGENT_MAX_TARBALL_BYTES`, `AGENT_TIMEOUT_SECONDS`, `AGENT_CHECKPOINTER`, `AGENT_WORKSPACE_DIR`.
 - **Commands:** `make eval [ARGS="--yes --case name"]`, `make investigate REPO=… RUN=… ORG=…`.
 - **Dependencies:** no new Python packages (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, `httpx`, `pyjwt[crypto]` were already declared). `git` added to the backend Docker image.
 

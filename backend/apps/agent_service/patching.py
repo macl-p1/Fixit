@@ -27,6 +27,40 @@ _SECRET_NAMES = re.compile(
 )
 
 
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+
+
+def normalize_patch(patch: str) -> str:
+    """Return the diff with correct hunk line counts and a trailing newline.
+
+    Models often get the ``@@ -a,b +c,d @@`` counts wrong (and drop the leading space on blank
+    context lines). ``git apply --recount`` tolerates that, but the stored patch must be a valid
+    standard diff for people and later phases.
+    """
+    lines = patch.strip("\n").splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        header = _HUNK.match(lines[i])
+        if not header:
+            out.append(lines[i])
+            i += 1
+            continue
+        body: list[str] = []
+        i += 1
+        while i < len(lines) and not (
+            _HUNK.match(lines[i]) or lines[i].startswith(("--- ", "diff --git "))
+        ):
+            line = lines[i]
+            body.append(" " if line == "" else line)
+            i += 1
+        old = sum(1 for line in body if line[:1] in (" ", "-"))
+        new = sum(1 for line in body if line[:1] in (" ", "+"))
+        out.append(f"@@ -{header.group(1)},{old} +{header.group(2)},{new} @@{header.group(3)}")
+        out.extend(body)
+    return "\n".join(out) + "\n"
+
+
 @dataclass
 class PatchCheck:
     ok: bool

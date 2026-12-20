@@ -141,7 +141,7 @@ CELERY_TASK_TIME_LIMIT = env.int("CELERY_TASK_TIME_LIMIT", default=30 * 60)
 
 # LLM (SPEC §5.8). OpenAI for the MVP; nodes never read these directly.
 BUILDFIX_LLM_PROVIDER = env("BUILDFIX_LLM_PROVIDER", default="openai")
-BUILDFIX_LLM_MODEL = env("BUILDFIX_LLM_MODEL", default="gpt-5")
+BUILDFIX_LLM_MODEL = env("BUILDFIX_LLM_MODEL", default="gpt-5.4-mini")
 OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
 
 # Agent limits (SPEC §3.4, §3.7)
