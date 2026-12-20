@@ -10,12 +10,12 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 1 | Backend foundation | ✅ Done | Auth, orgs, models, status machine, read APIs |
 | 2 | Agent | ✅ Done | Real demo failure diagnosed (confidence 0.98), patch applies |
 | 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7 |
-| 4 | GitHub integration + PRs | 🚧 Built; real check pending | Install, connect, webhooks and PRs built; 479 tests pass |
+| 4 | GitHub integration + PRs | ✅ Done | Real check: demo retry → PR #1; pushed bug → webhook → PR #2 in ~50 s; both PRs pass GitHub CI |
 | 5 | Frontend | ⬜ Not started | — |
 | 6 | Deployment (AWS) | ⬜ Not started | — |
 | 7 | Hardening | ⬜ Not started | — |
 
-**Current phase:** Phase 4 — code built and tested. **Waiting on:** the owner's GitHub App settings (the smee.io relay is set up), then the real check.
+**Current phase:** Phase 4 done. **Next:** plan Phase 5 (frontend).
 
 ## How we work
 
@@ -255,7 +255,7 @@ any unhandled error → failed (reason recorded)
 
 ---
 
-## Phase 4 — GitHub integration + PRs 🚧
+## Phase 4 — GitHub integration + PRs ✅
 
 **Goal:** a failed workflow run on a connected repo starts an investigation automatically, and a validated fix becomes an open PR for human review.
 
@@ -322,8 +322,8 @@ Agent:    … evaluate_validation (passed) → create_pull_request → finalize 
 - [x] `create_pull_request` node, graph edges, `completed`; runner and reaper no longer treat "validating + passed" as done
 - [x] Eval harness: fake PR creation, scored as `completed`
 - [x] SPEC / README / `.env.example` / docs.md
-- [ ] **Owner, on GitHub:** add write permissions (Contents, Pull requests), subscribe to events, set the webhook URL and callback URL, turn on "Request user authorization (OAuth) during installation"
-- [ ] Real check (owner's OK): demo failure → validated fix → PR opened on `buildfix-demo`; then a pushed broken commit → webhook → PR
+- [x] **Owner, on GitHub:** add write permissions (Contents, Pull requests), subscribe to events, set the webhook URL and callback URL, turn on "Request user authorization (OAuth) during installation"
+- [x] Real check (owner's OK): demo failure → validated fix → PR opened on `buildfix-demo`; then a pushed broken commit → webhook → PR
 
 **Done when**
 - [x] Webhook tests:
@@ -334,7 +334,12 @@ Agent:    … evaluate_validation (passed) → create_pull_request → finalize 
 - [x] Install callback tests: a wrong user, an old or forged state, or an installation the user can't access is rejected
 - [x] Cross-org tests for connect, disconnect and installation listing
 - [x] The PR node creates the branch and PR through mocked GitHub; a re-run doesn't create a second PR, and a crash after the branch is created resumes and reuses it
-- [ ] On the real demo repo: one open PR with the validated fix, never merged
+- [x] On the real demo repo: one open PR with the validated fix, never merged
+
+**Results**
+- **Step 1** (retry of the demo failure, run 3): `completed` in about 30 s → [PR #1](https://github.com/macl-p1/buildfix-demo/pull/1), `buildfix/3-e96cb04-r3` → `main`. It's a one-line rounding fix in a GitHub-verified bot commit whose parent is the failing commit. Sandbox: 1 failed before the fix, 4 passed after.
+- **Step 2** (pushed `demo/webhook-check` with a seeded `price + qty` bug): CI failed, and the webhook travelled through smee.io and the forwarder to the API. It was queued, and the investigation went `fetching_logs → … → completed` → [PR #2](https://github.com/macl-p1/buildfix-demo/pull/2) against `demo/webhook-check`, about 50 s after the push. Sandbox: 4 failed before the fix, 4 passed after.
+- GitHub's own CI passed on both PR branches. Of the 9 `workflow_run` deliveries, 1 was queued and 8 were ignored as designed (`requested`, `in_progress`, or a successful run). Nothing was merged.
 
 ---
 

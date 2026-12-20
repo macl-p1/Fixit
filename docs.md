@@ -4,7 +4,7 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
-## Phase 4 — GitHub integration + PRs (2026-12-20, code complete; real check pending)
+## Phase 4 — GitHub integration + PRs (2026-12-20)
 
 ### What was done
 - **Install flow** (`apps/github_integration/services.py`, `views.py`):
@@ -49,13 +49,12 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 - **No new dependencies.**
 
 ### Still to do
-- **The owner updates the GitHub App:**
-  - permissions: Contents and Pull requests read & write
-  - events: `workflow_run`, `installation`, `installation_repositories`
-  - webhook URL and secret
-  - callback URL, with "Request user authorization (OAuth) during installation" on
+- ~~The owner updates the GitHub App.~~ Done, and checked through GitHub's API: Contents and Pull requests write, the `workflow_run` event, the smee webhook URL, and the new permissions accepted on the installation.
 - ~~Webhooks need a way to reach the dev machine.~~ Done: a smee.io channel (in `.env` as `SMEE_URL`) and `scripts/smee_forward.py` (`make smee`). The forwarder uses only the standard library, rebuilds GitHub's exact JSON bytes so signatures still check, and forwards only the GitHub headers. 3 tests. Checked end to end: a signed delivery went through smee.io and was accepted, then recorded.
-- **The real check:** the demo failure ends in an open PR on `buildfix-demo`; then a pushed broken commit goes through the webhook and ends in a PR.
+- ~~The real check.~~ Done (owner approved):
+  - **Step 1:** retrying the demo investigation (run 3) gave `completed` → [PR #1](https://github.com/macl-p1/buildfix-demo/pull/1), `buildfix/3-e96cb04-r3` → `main`. It's the one-line `ROUND_HALF_UP` fix, in a GitHub-verified commit by `buildfix-dev-75a8[bot]` whose parent is the failing commit. The body has the root cause, the diff and the sandbox results (1 failed before the fix, 4 passed after).
+  - **Step 2:** I pushed branch `demo/webhook-check` (the rounding fix, plus a seeded bug where `subtotal()` adds instead of multiplying). GitHub CI failed, and its `workflow_run` webhook went through smee.io and the forwarder to `/api/webhooks/github/` and was queued. Investigation 6 then went `fetching_logs → analyzing → validating → creating_pr → completed` → [PR #2](https://github.com/macl-p1/buildfix-demo/pull/2) against `demo/webhook-check`, **about 50 s from push to PR**. Sandbox: 4 failed before the fix, 4 passed after.
+  - GitHub CI passed on both `buildfix/` branches. Of the 9 `workflow_run` deliveries, one was queued and the rest were ignored as designed (`requested`, `in_progress`, or a successful run). Both PRs are still open; nothing was merged.
 
 ---
 
