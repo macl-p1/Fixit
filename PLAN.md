@@ -15,7 +15,7 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 6 | Deployment (AWS) | ⬜ Not started | — |
 | 7 | Hardening | ⬜ Not started | — |
 
-**Current phase:** Phase 4 — code built and tested. **Waiting on:** the owner's GitHub App settings and a way for webhooks to reach the dev machine, then the real check.
+**Current phase:** Phase 4 — code built and tested. **Waiting on:** the owner's GitHub App settings (the smee.io relay is set up), then the real check.
 
 ## How we work
 
@@ -409,11 +409,11 @@ Agent:    … evaluate_validation (passed) → create_pull_request → finalize 
 | 2026-12-20 | 4 | PR base is the branch that failed; branch `buildfix/<id>-<sha>` (`-r<n>` on retries); client refuses non-`buildfix/` refs |
 | 2026-12-20 | 4 | Disconnecting a repo, or deleting the installation, is soft (`is_active = false`, `suspended_at`) so history is kept |
 | 2026-12-20 | 4 | Added `GET /api/github/installations/` and `/{id}/repositories/` so a user can pick what to connect |
+| 2026-12-20 | 4 | Dev webhooks arrive through smee.io (owner's choice) via `scripts/smee_forward.py` (`make smee`), standard library only; the signature check stays strict |
 
 ## Open questions
 
 | Question | Needed by |
 |---|---|
 | Domain name and production GitHub App name | Phase 4 |
-| How webhooks reach the dev machine (a tunnel such as smee.io, or a staging host) | Phase 4 |
 | RDS from day one, or Postgres in Compose first? | Phase 6 |

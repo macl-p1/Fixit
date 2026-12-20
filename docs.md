@@ -54,7 +54,7 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
   - events: `workflow_run`, `installation`, `installation_repositories`
   - webhook URL and secret
   - callback URL, with "Request user authorization (OAuth) during installation" on
-- **Webhooks need a way to reach the dev machine** (a tunnel).
+- ~~Webhooks need a way to reach the dev machine.~~ Done: a smee.io channel (in `.env` as `SMEE_URL`) and `scripts/smee_forward.py` (`make smee`). The forwarder uses only the standard library, rebuilds GitHub's exact JSON bytes so signatures still check, and forwards only the GitHub headers. 3 tests. Checked end to end: a signed delivery went through smee.io and was accepted, then recorded.
 - **The real check:** the demo failure ends in an open PR on `buildfix-demo`; then a pushed broken commit goes through the webhook and ends in a PR.
 
 ---

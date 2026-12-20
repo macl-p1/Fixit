@@ -5,7 +5,7 @@ BACKEND := cd backend &&
 UV := uv run
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker lint fmt openapi eval investigate sandbox-image
+.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker lint fmt openapi eval investigate sandbox-image smee
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -67,3 +67,8 @@ eval: env ## Agent vs evals/fixtures. Dry run by default; ARGS="--yes" makes rea
 
 investigate: ## Investigate a real failed run: make investigate REPO=owner/name RUN=123 ORG=1
 	$(COMPOSE) exec api python manage.py investigate_run --repo $(REPO) --run-id $(RUN) --org $(ORG)
+
+smee: ## Relay GitHub webhooks from the smee.io channel in .env (SMEE_URL) to the local API
+	@url=$$(grep -E '^SMEE_URL=' .env | cut -d= -f2-); \
+	[ -n "$$url" ] || { echo "Set SMEE_URL in .env (create a channel at https://smee.io/new)"; exit 1; }; \
+	python3 -I scripts/smee_forward.py "$$url"

@@ -55,7 +55,7 @@ OpenAPI schema: `GET /api/schema/`, or `make openapi` to write `backend/openapi.
 1. Create a GitHub App with the permissions, events, callback URL and webhook URL listed in `.env.example`, and put its ID, slug, private key, webhook secret and OAuth client ID/secret in `.env`.
 2. Set `OPENAI_API_KEY` and `BUILDFIX_LLM_MODEL` in `.env`, then `make up`.
 3. Push `examples/demo-repo` to a new GitHub repo; its CI fails on purpose (see its README).
-4. Either let the webhook start it (GitHub must be able to reach `/api/webhooks/github/`; for local development use a tunnel), or run `make investigate REPO=<you>/buildfix-demo RUN=<run-id> ORG=<org-id>`. Follow `/api/investigations/<id>/`.
+4. Either let the webhook start it (GitHub must be able to reach `/api/webhooks/github/`; locally, create a channel at https://smee.io/new, set it as the App's webhook URL and as `SMEE_URL` in `.env`, and keep `make smee` running), or run `make investigate REPO=<you>/buildfix-demo RUN=<run-id> ORG=<org-id>`. Follow `/api/investigations/<id>/`.
 
 To connect a repository through the API: open `/api/github/install/` while signed in, install the App on the repo, then `POST /api/repositories/connect/` with the installation and repository IDs from `/api/github/installations/{id}/repositories/`.
 
