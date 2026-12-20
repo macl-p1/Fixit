@@ -114,6 +114,13 @@ On failure: record it and retry patch generation, up to **3 attempts** in total,
 
 Status updates via polling. No WebSockets.
 
+**Frontend architecture (Phase 5):**
+- Next.js serves the UI and proxies `/api/*` to Django, so the browser talks to one origin. The Django session cookie and CSRF token work unchanged, with no CORS and no tokens in JavaScript storage.
+- API types are generated from `openapi.yaml`.
+- An investigation page polls every 3 s until it reaches a final status.
+- Repo, log and model text is always rendered as plain text, and external links go only to `https://github.com/`.
+- After a GitHub App install, the callback redirects to the frontend's Settings page.
+
 ## 4. LangGraph agent
 
 ### 4.1 Nodes and flow

@@ -11,11 +11,11 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 2 | Agent | ✅ Done | Real demo failure diagnosed (confidence 0.98), patch applies |
 | 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7 |
 | 4 | GitHub integration + PRs | ✅ Done | Real check: demo retry → PR #1; pushed bug → webhook → PR #2 in ~50 s; both PRs pass GitHub CI |
-| 5 | Frontend | ⬜ Not started | — |
+| 5 | Frontend | 📝 Planned, waiting for OK | — |
 | 6 | Deployment (AWS) | ⬜ Not started | — |
 | 7 | Hardening | ⬜ Not started | — |
 
-**Current phase:** Phase 4 done. **Next:** plan Phase 5 (frontend).
+**Current phase:** Phase 4 done. **Next:** Phase 5 (frontend), planned below; waiting for the owner's OK to build.
 
 ## How we work
 
@@ -343,18 +343,102 @@ Agent:    … evaluate_validation (passed) → create_pull_request → finalize 
 
 ---
 
-## Phase 5 — Frontend ⬜
+## Phase 5 — Frontend 📝 (planned; waiting for the owner's OK)
 
-**Goal:** a web UI to connect repos and follow investigations.
+**Goal:** a web UI where a developer signs in, connects repositories, and watches investigations move from failure to PR. It covers the four pages in SPEC §3.8.
 
-**Tasks**
-- [ ] Next.js + TypeScript + Tailwind; types generated from OpenAPI; CSRF-aware fetch
-- [ ] Pages:
-  - register and login
-  - dashboard and repository page
-  - investigation detail with polling: logs, analysis, patch diff, validation output, PR link
-  - settings
-- [ ] `frontend` service in Docker Compose
+**Scope**
+- In:
+  - Next.js app with the pages below
+  - typed API client generated from `backend/openapi.yaml`
+  - session auth with CSRF; polling for status
+  - a `frontend` service in Docker Compose
+  - tests and a CI job
+  - small backend changes the UI needs
+- Out:
+  - WebSockets (polling only, per the spec)
+  - a separate pull-requests page (PR links live on investigations)
+  - org management UI (invites, roles)
+  - production build and hosting (Phase 6)
+
+### Architecture
+
+```
+Browser ──► Next.js (localhost:3000)
+              ├─ pages (React, client-side data fetching)
+              └─ rewrite /api/*  ──►  Django api:8000/api/*      (same origin for the browser)
+```
+
+- **Same origin through a proxy.** Next.js forwards `/api/*` to Django, so the browser sees one origin.
+  - The session cookie and `csrftoken` work as they are: no CORS, and no tokens in JavaScript storage.
+  - Django needs `CSRF_TRUSTED_ORIGINS=http://localhost:3000` in dev, because the proxied request's `Origin` is the frontend.
+- **Data:**
+  - `openapi-typescript` generates types from `backend/openapi.yaml`, and `openapi-fetch` gives a typed client. CI fails if the generated types are stale.
+  - TanStack Query handles caching and polling. A list refreshes every 10 s; an investigation refreshes every 3 s until it reaches a final status, then stops.
+- **Auth:**
+  - On load, the app calls `GET /api/auth/csrf/` and `GET /api/auth/me/`. A 401 or 403 sends the user to `/login?next=…`, and `next` must be a relative path, so it can't redirect to another site.
+  - Unsafe requests send `X-CSRFToken` from the `csrftoken` cookie.
+  - Owner/admin-only buttons (install, connect, disconnect) show by `role` from `/me`; the API enforces them anyway.
+- **Install flow:** the "Install GitHub App" button is a plain link to `/api/github/install/?organization=<id>`. After GitHub, the callback **redirects** to `FRONTEND_URL/settings?github=installed` (or `?github_error=<reason>`) instead of returning JSON. The App's callback URL doesn't change.
+
+### Pages
+
+| Route | Shows | API |
+|---|---|---|
+| `/login`, `/register` | email and password forms | `auth/csrf`, `auth/login`, `auth/register` |
+| `/` Dashboard | tiles (connected repos, total, successful fixes, failed, in progress); recent investigations with status badges; connected repos | `dashboard`, `investigations?page_size=10`, `repositories` |
+| `/repositories` | connected repos; link to Settings to connect more | `repositories` |
+| `/repositories/[id]` | name (link to GitHub), default branch; investigation history with a status filter; Disconnect (admins) | `repositories/{id}`, `investigations?repository=` |
+| `/investigations/[id]` | header (repo, workflow, branch, short SHA, link to the Actions run), live status and timeline; root cause card; one tab per attempt with the diff, explanation, and before/after sandbox results; agent steps; collapsible failure log; PR card; Retry when `failed` or `unable_to_fix` | `investigations/{id}`, `/{id}/logs`, `/{id}/retry` |
+| `/settings` | Account: name, organizations and roles. GitHub: installations, Install App, and each installation's repos with Connect/Disconnect | `auth/me`, `github/installations`, `/{id}/repositories`, `repositories/connect`, `repositories/{id}` DELETE |
+
+**Shared components:** app shell with navigation and sign-out, `StatusBadge` (colour plus text label), `DiffView` (unified diff with line colours, written by hand: no dependency), `LogBlock` (monospace, collapsible, scrolls), `Stat`, empty, loading and error states.
+
+### Security rules for the UI
+- Everything from repos, logs and the model is rendered as **plain text**: no `dangerouslySetInnerHTML`, and no Markdown rendering of model output.
+- External links only to `https://github.com/…` (checked), with `rel="noopener noreferrer"`.
+- Security headers from Next config: CSP (`default-src 'self'`), `frame-ancestors 'none'`, `Referrer-Policy`, `X-Content-Type-Options`.
+- No secrets in frontend env vars; the only one is the proxy target (`API_ORIGIN`).
+
+### Backend changes (small)
+- `GET /api/github/callback/` redirects to `FRONTEND_URL` with the result. JSON stays available with `?format=json` for scripts and tests.
+- New setting `FRONTEND_URL`; dev adds `http://localhost:3000` to `CSRF_TRUSTED_ORIGINS`.
+- Regenerate `openapi.yaml` and check its `operationId`s and enums are stable for codegen.
+
+### Dependencies (new, all frontend)
+- `next`, `react`, `react-dom`, `tailwindcss`: the stack chosen in SPEC.
+- `@tanstack/react-query`: polling, caching, refetch after actions.
+- `openapi-typescript` (dev) + `openapi-fetch`: typed API without hand-written types.
+- `vitest`, `@testing-library/react`, `jsdom` (dev): unit and component tests.
+- `@playwright/test` (dev): one end-to-end smoke suite, run in the official Playwright Docker image.
+- Node isn't installed on this machine, so everything runs in a `node:22-alpine` container (Compose service and `make` targets). **Pulling the images and npm packages is a download; it starts only after your OK.**
+
+### Tasks
+- [ ] Scaffold `frontend/` (Next.js App Router, TypeScript strict, Tailwind, ESLint), `frontend` Compose service, `make fe-install / fe-dev / fe-lint / fe-test / fe-types / fe-e2e`
+- [ ] API layer: generated types, `openapi-fetch` client with CSRF, Query client, auth context with redirect guard
+- [ ] Backend: callback redirect, `FRONTEND_URL`, `CSRF_TRUSTED_ORIGINS` (with tests)
+- [ ] App shell + login/register
+- [ ] Dashboard
+- [ ] Repositories list + detail
+- [ ] Investigation detail (status polling, timeline, root cause, attempts with `DiffView` and sandbox results, agent steps, logs, PR card, retry)
+- [ ] Settings (account, installations, install button, connect/disconnect)
+- [ ] Component tests (Vitest) + Playwright smoke (login → dashboard → investigation → retry; settings connect)
+- [ ] CI `frontend` job: lint, typecheck, unit tests, build, generated-types-up-to-date; e2e against the Compose stack
+- [ ] README, CLAUDE.md commands, SPEC, docs.md
+
+### Done when
+- [ ] `make up` serves the UI at `http://localhost:3000`, and every API call goes through the proxy (same origin)
+- [ ] A new user can register, sign in, install the App, connect `buildfix-demo`, and see its investigations
+- [ ] An investigation page updates live while the agent runs, then stops polling at a final status, and shows root cause, diff, sandbox before/after, agent steps, logs and the PR link
+- [ ] Retry works from the UI; Disconnect and Connect work for admins and are hidden for developers
+- [ ] Tests:
+  - signed-out users are redirected
+  - an external `next` is ignored
+  - model or log text containing HTML or `<script>` shows as text
+  - a non-GitHub link isn't rendered as a link
+  - CSRF header is sent on unsafe requests
+- [ ] Lint, typecheck, unit tests, build and e2e pass locally and in CI
+- [ ] Checked by hand in the Browser pane against the real stack (the demo repo's two investigations and PRs)
 
 ---
 
