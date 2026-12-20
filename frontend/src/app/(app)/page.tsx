@@ -101,22 +101,22 @@ export default function DashboardPage() {
             <div className="app-stats" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12 }}>
               <div className="bf-card bf-card-tight">
                 <div className="bf-cap">Connected repos</div>
-                <div className="bf-stat-num">{d.connected_repositories}</div>
+                <div className="bf-stat-num"><span key={d.connected_repositories} className="app-update">{d.connected_repositories}</span></div>
               </div>
               <div className="bf-card bf-card-tight">
                 <div className="bf-cap">Investigations</div>
-                <div className="bf-stat-num">{d.total_investigations}</div>
+                <div className="bf-stat-num"><span key={d.total_investigations} className="app-update">{d.total_investigations}</span></div>
               </div>
               <div className="bf-card bf-card-tight">
                 <div className="bf-cap">Successful fixes</div>
-                <div className="bf-stat-num">{d.successful_fixes}</div>
+                <div className="bf-stat-num"><span key={d.successful_fixes} className="app-update">{d.successful_fixes}</span></div>
                 <div className="bf-stat-sub">
                   {d.pull_requests_created} pull request{d.pull_requests_created === 1 ? "" : "s"} opened
                 </div>
               </div>
               <div className="bf-card bf-card-tight">
                 <div className="bf-cap">Failed</div>
-                <div className="bf-stat-num">{d.failed_investigations}</div>
+                <div className="bf-stat-num"><span key={d.failed_investigations} className="app-update">{d.failed_investigations}</span></div>
                 <div className="bf-stat-sub">
                   {unable} unable to fix · {failed} system error{failed === 1 ? "" : "s"}
                 </div>
@@ -125,7 +125,7 @@ export default function DashboardPage() {
                 <div className="bf-cap" style={{ display: "flex", gap: 6, alignItems: "center", color: d.in_progress ? "var(--status-progress-fg)" : undefined }}>
                   {d.in_progress ? <span className="bf-live" /> : null}In progress
                 </div>
-                <div className="bf-stat-num">{d.in_progress}</div>
+                <div className="bf-stat-num"><span key={d.in_progress} className="app-update">{d.in_progress}</span></div>
                 <div className="bf-stat-sub">
                   <SecondsAgo at={dashboard.dataUpdatedAt} />
                 </div>

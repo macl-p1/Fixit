@@ -96,7 +96,7 @@ export function SandboxCard({ inv }: { inv: Detail }) {
       </div>
       <div className="bf-sbx">
         {base ? (
-          <div className={sideCls(base.pass)}>
+          <div key="base" className={`${sideCls(base.pass)} app-swap`}>
             <div className="bf-sbx-k">
               <Icon name={base.pass ? "check" : "x"} size={15} />
               Without fix (baseline)
@@ -111,7 +111,7 @@ export function SandboxCard({ inv }: { inv: Detail }) {
           <Icon name="arrow" size={18} />
         </div>
         {after ? (
-          <div className={sideCls(after.pass)}>
+          <div key="after" className={`${sideCls(after.pass)} app-swap`}>
             <div className="bf-sbx-k">
               <Icon name={after.pass ? "check" : "x"} size={15} />
               With fix (patched)
@@ -180,10 +180,12 @@ export function PatchCard({ inv }: { inv: Detail }) {
           );
         })}
       </div>
-      {current.explanation ? (
-        <p className="bf-plain bf-muted" style={{ marginBottom: 12 }}>{current.explanation}</p>
-      ) : null}
-      <DiffView patch={current.patch ?? ""} />
+      <div key={current.id} className="app-swap">
+        {current.explanation ? (
+          <p className="bf-plain bf-muted" style={{ marginBottom: 12 }}>{current.explanation}</p>
+        ) : null}
+        <DiffView patch={current.patch ?? ""} />
+      </div>
       {out ? (
         <details style={{ marginTop: 10 }}>
           <summary className="bf-cap" style={{ cursor: "pointer" }}>

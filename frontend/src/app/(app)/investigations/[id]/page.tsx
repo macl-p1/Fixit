@@ -104,7 +104,7 @@ export default function InvestigationPage() {
           <div style={{ display: "grid", gap: 10, minWidth: 0, flex: "1 1 280px" }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
               <h1 className="bf-title">Investigation #{inv.id}</h1>
-              <span className={`bf-badge bf-badge-${info.kind}`} role="status">
+              <span key={status} className={`bf-badge bf-badge-${info.kind} app-update`} role="status">
                 {info.live ? <span className="bf-live" /> : null}
                 {status === "completed" ? <Icon name="check" /> : null}
                 {status === "unable_to_fix" ? <Icon name="alert" /> : null}

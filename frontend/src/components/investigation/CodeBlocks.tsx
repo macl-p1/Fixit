@@ -23,7 +23,9 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
         });
       }}
     >
-      <Icon name={copied ? "check" : "copy"} size={14} />
+      <span key={copied ? "done" : "copy"} className="app-icon-swap">
+        <Icon name={copied ? "check" : "copy"} size={14} />
+      </span>
     </button>
   );
 }

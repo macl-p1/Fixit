@@ -44,3 +44,42 @@
   .pg-filter { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .pg-filter button { white-space: nowrap; flex: none; }
 }
+
+/* -- Motion additions ----------------------------------------------------------------------
+   Same tokens and rules as the design's motion system (design.css): short, decelerating,
+   small distances, no springs or bounces. Its reduced-motion rule (.bf-root *) turns all of
+   these off too. */
+
+/* Theme switch: surfaces and text ease to the new palette instead of snapping. */
+.bf-root, .pg-side, .pg-top, .bf-code, .bf-avatar {
+  transition: background-color var(--dur-slow) var(--ease), color var(--dur-slow) var(--ease),
+    border-color var(--dur-slow) var(--ease);
+}
+
+/* Menus: settle in from 4px away, like banners. */
+@keyframes app-rise { from { opacity: 0; transform: translateY(4px); } }
+.app-menu { animation: app-rise var(--dur-base) var(--ease); transform-origin: bottom left; }
+.app-mnav { animation: bf-drop var(--dur-base) var(--ease); }
+
+/* Timeline: a step that appears fades in; its node and connector ease between states. */
+.bf-step { animation: bf-fade var(--dur-base) var(--ease); }
+.bf-node { transition: background-color var(--dur-base) var(--ease), color var(--dur-base) var(--ease),
+  border-color var(--dur-base) var(--ease); }
+.bf-step::before { transition: background-color 400ms var(--ease-in-out), opacity 400ms var(--ease-in-out); }
+
+/* A value that changed (stat number, status badge): a quick 3px settle, keyed in React. */
+@keyframes app-update { from { opacity: 0.25; transform: translateY(3px); } }
+.app-update { display: inline-flex; animation: app-update var(--dur-slow) var(--ease); }
+
+/* Swapped content (patch attempt tabs, sandbox result arriving): fade only. */
+.app-swap { animation: bf-fade var(--dur-base) var(--ease); }
+
+/* Confidence meter fills from the left once, when the root cause first shows. */
+@keyframes app-fill { from { transform: scaleX(0); } }
+.bf-meter > i { transform-origin: left center; animation: app-fill 600ms var(--ease) 120ms backwards; }
+
+/* Copy button: the tick replaces the copy icon with a short fade. */
+.app-icon-swap { display: inline-grid; animation: bf-fade var(--dur-fast) var(--ease); }
+@media (prefers-reduced-motion: reduce) {
+  .bf-root { transition: none !important; }
+}
