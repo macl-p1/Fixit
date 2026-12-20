@@ -1,0 +1,179 @@
+"""Patch rules (SPEC §3.5) and a dry-run `git apply --check`.
+
+`git` here is our own binary, run with an argument list (no shell), a timeout, an empty
+config and no hooks. `--check` only tests whether the diff applies; no repo code runs.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from .workspace import Workspace
+
+GIT_TIMEOUT_SECONDS = 30
+
+_SKIP_MARKERS = re.compile(
+    r"pytest\.mark\.(?:skip|skipif|xfail)|pytest\.(?:skip|xfail)\(|@unittest\.skip|unittest\.SkipTest"
+)
+_TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w*)\s*\(")
+_SECRET_NAMES = re.compile(
+    r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.npmrc|\.pypirc|"
+    r"credentials(?:\..*)?|\.netrc)$"
+)
+
+
+@dataclass
+class PatchCheck:
+    ok: bool
+    reason: str = ""
+    files: list[str] = field(default_factory=list)
+    added: int = 0
+    removed: int = 0
+
+
+def _strip_prefix(raw: str) -> str | None:
+    raw = raw.split("\t")[0].strip()
+    if raw == "/dev/null":
+        return None
+    if raw.startswith(("a/", "b/")):
+        return raw[2:]
+    return raw
+
+
+def is_test_path(path: str) -> bool:
+    p = PurePosixPath(path)
+    return (
+        "tests" in p.parts[:-1]
+        or "test" in p.parts[:-1]
+        or p.name.startswith("test_")
+        or p.name.endswith("_test.py")
+        or p.name == "conftest.py"
+    )
+
+
+def check_patch_rules(
+    patch: str, *, max_files: int = 5, max_lines: int = 200, allow_ci: bool = False
+) -> PatchCheck:
+    if not patch.strip():
+        return PatchCheck(False, "patch is empty")
+    if "GIT binary patch" in patch or re.search(r"^Binary files ", patch, re.M):
+        return PatchCheck(False, "binary changes are not allowed")
+
+    files: list[str] = []
+    deleted: list[str] = []
+    added_lines: list[str] = []
+    removed_lines: list[str] = []
+    old_path: str | None = None
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("--- "):
+            old_path = _strip_prefix(line[4:])
+            in_hunk = False
+        elif line.startswith("+++ "):
+            new_path = _strip_prefix(line[4:])
+            path = new_path or old_path
+            if path and path not in files:
+                files.append(path)
+            if new_path is None and old_path:
+                deleted.append(old_path)
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            added_lines.append(line[1:])
+        elif in_hunk and line.startswith("-"):
+            removed_lines.append(line[1:])
+
+    if not files:
+        return PatchCheck(False, "no files found in the diff")
+    result = PatchCheck(True, files=files, added=len(added_lines), removed=len(removed_lines))
+
+    for path in files:
+        pure = PurePosixPath(path)
+        if path.startswith("/") or ".." in pure.parts or path.startswith("~"):
+            return _fail(result, f"path is outside the repository: {path}")
+        if pure.parts[0] == ".github" and not allow_ci:
+            return _fail(result, f"changes to CI configuration are not allowed: {path}")
+        if _SECRET_NAMES.match(pure.name):
+            return _fail(result, f"changes to secret or key files are not allowed: {path}")
+
+    if any(_SKIP_MARKERS.search(line) for line in added_lines):
+        return _fail(result, "patch would disable tests (skip/xfail)")
+    for path in deleted:
+        if is_test_path(path):
+            return _fail(result, f"patch removes test file {path}")
+    removed_tests = Counter(m.group(1) for line in removed_lines if (m := _TEST_DEF.match(line)))
+    added_tests = Counter(m.group(1) for line in added_lines if (m := _TEST_DEF.match(line)))
+    lost = removed_tests - added_tests
+    if lost:
+        return _fail(result, f"patch removes test functions: {', '.join(sorted(lost))}")
+
+    if len(files) > max_files:
+        return _fail(result, f"patch touches {len(files)} files (limit {max_files})")
+    if result.added + result.removed > max_lines:
+        return _fail(
+            result, f"patch changes {result.added + result.removed} lines (limit {max_lines})"
+        )
+    return result
+
+
+def _fail(result: PatchCheck, reason: str) -> PatchCheck:
+    result.ok = False
+    result.reason = reason
+    return result
+
+
+def git_apply_check(workspace: Workspace, patch: str) -> PatchCheck:
+    """Dry-run the patch against the workspace. Never modifies files."""
+    git = shutil.which("git")
+    if git is None:
+        return PatchCheck(False, "git is not installed on this worker")
+    with tempfile.TemporaryDirectory(prefix="buildfix-git-") as scratch:
+        patch_file = Path(scratch) / "fix.patch"
+        patch_file.write_text(patch if patch.endswith("\n") else patch + "\n")
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": scratch,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [git, "apply", "--check", "--recount", "--whitespace=nowarn", str(patch_file)],
+                cwd=workspace.root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=GIT_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return PatchCheck(False, "git apply --check timed out")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().replace(scratch, "")[:2000]
+        return PatchCheck(False, f"patch does not apply: {detail}")
+    return PatchCheck(True)
+
+
+def check_patch(
+    workspace: Workspace,
+    patch: str,
+    *,
+    max_files: int = 5,
+    max_lines: int = 200,
+    allow_ci: bool = False,
+) -> PatchCheck:
+    rules = check_patch_rules(patch, max_files=max_files, max_lines=max_lines, allow_ci=allow_ci)
+    if not rules.ok:
+        return rules
+    applied = git_apply_check(workspace, patch)
+    if not applied.ok:
+        applied.files, applied.added, applied.removed = rules.files, rules.added, rules.removed
+        return applied
+    return rules

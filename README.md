@@ -3,7 +3,7 @@
 Investigates failed GitHub Actions runs on Python repositories, finds the root cause, generates a patch, validates it in an isolated Docker sandbox, and opens a pull request for human review. It never merges.
 
 - Spec: [SPEC.md](SPEC.md) · Build plan: [PLAN.md](PLAN.md) · Per-phase log: [docs.md](docs.md) · Agent instructions: [CLAUDE.md](CLAUDE.md)
-- Status: Phases 0–1 done (project structure, backend foundation). Next: the agent.
+- Status: Phases 0–2 done (structure, backend, agent). Next: sandbox validation.
 
 ## Architecture (MVP)
 
@@ -44,6 +44,15 @@ Base path `/api/`, session cookie + CSRF. Get the cookie from `GET /api/auth/csr
 | `GET /api/dashboard/` | dashboard numbers |
 
 OpenAPI schema: `GET /api/schema/`, or `make openapi` to write `backend/openapi.yaml`.
+
+## Running the agent (Phase 2)
+
+1. Create a GitHub App (read-only for now: Actions, Contents, Metadata), install it on a test repo, and set `GITHUB_APP_ID` plus `GITHUB_APP_PRIVATE_KEY_PATH` (or `GITHUB_APP_PRIVATE_KEY`) in `.env`.
+2. Set `OPENAI_API_KEY` and `BUILDFIX_LLM_MODEL` in `.env`, then `make up`.
+3. Push `examples/demo-repo` to a new GitHub repo; its CI fails on purpose (see its README).
+4. `make investigate REPO=<you>/buildfix-demo RUN=<run-id> ORG=<org-id>` and follow `/api/investigations/<id>/`.
+
+The agent stops at status `validating` ("patch ready") until the Phase 3 sandbox exists. `make eval` measures it on the seeded fixtures in `evals/` (dry run unless `ARGS="--yes"`).
 
 ## Deployment
 

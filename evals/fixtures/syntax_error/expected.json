@@ -1,0 +1,9 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "SyntaxError"
+  ],
+  "affected_files_any": [
+    "src/mathx/ops.py"
+  ]
+}

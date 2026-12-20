@@ -1,0 +1,12 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "F401",
+    "lint",
+    "Lint",
+    "unused"
+  ],
+  "affected_files_any": [
+    "src/tools/paths.py"
+  ]
+}

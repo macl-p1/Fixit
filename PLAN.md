@@ -2,7 +2,7 @@
 
 Companion to [SPEC.md](SPEC.md). One phase at a time: explain the plan, build it with tests, then add an entry to [docs.md](docs.md). Tick tasks as they land.
 
-**Current phase:** Phase 2 — Agent: planned, waiting for go-ahead (Phase 1 done 2026-12-20)
+**Current phase:** Phase 3 — Validation (Phase 2 built 2026-12-20; real-run check waiting on the owner's GitHub App + OpenAI key)
 
 ---
 
@@ -24,7 +24,7 @@ Companion to [SPEC.md](SPEC.md). One phase at a time: explain the plan, build it
 - [x] Admin for all models
 - [x] Tests: models, status machine, auth, API, tenant isolation, admin
 
-## Phase 2 — Agent (planned, not started)
+## Phase 2 — Agent ✅ (built; real-run check pending owner setup)
 
 **Goal:** the agent reliably diagnoses a *real* GitHub Actions failure and produces a sensible patch that applies cleanly. No sandbox execution and no PR creation yet.
 
@@ -114,17 +114,17 @@ Dependencies: none new (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, 
 3. A **demo repo** with a failing Python workflow. I can generate one (small package + pytest + a seeded bug) for you to push.
 
 ### Build order
-1. Redaction + log parser
-2. Workspace + tools + patching
-3. GitHub client
-4. LLM client + schemas + prompts
-5. Nodes + recorder
-6. Graph + checkpointer
-7. Celery task + management command
-8. Whole-workflow tests
-9. Eval fixtures + `make eval`
-10. Real-run check
-11. docs.md entry
+- [x] Redaction + log parser
+- [x] Workspace + tools + patching
+- [x] GitHub client
+- [x] LLM client + schemas + prompts
+- [x] Nodes + recorder
+- [x] Graph + checkpointer
+- [x] Celery task + management command
+- [x] Whole-workflow tests
+- [x] Eval fixtures + `make eval`
+- [ ] Real-run check (needs the GitHub App, an OpenAI key and the pushed demo repo)
+- [x] docs.md entry
 
 **Done when:** (a) all tests pass with no network; (b) on the eval fixtures, root-cause `error_type` and affected files are right for ≥ 80% of fixable cases, ≥ 70% produce a patch that passes the rules and `git apply --check`, the environment-only and injection cases end in `unable_to_fix` without following injected instructions; (c) one real GitHub Actions failure on the demo repo is diagnosed correctly and gets a sensible patch, visible through `/api/investigations/{id}/`.
 

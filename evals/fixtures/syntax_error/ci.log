@@ -1,0 +1,18 @@
+2026-12-01T10:00:00.0000000Z ##[group]Run actions/checkout@v4
+2026-12-01T10:00:01.0000000Z ##[endgroup]
+2026-12-01T10:00:02.0000000Z ##[group]Run pip install -r requirements.txt
+2026-12-01T10:00:03.0000000Z Successfully installed pytest-8.3.3
+2026-12-01T10:00:04.0000000Z ##[endgroup]
+2026-12-01T10:00:05.0000000Z ##[group]Run pytest -q
+2026-12-01T10:00:06.0000000Z [36;1mpytest -q[0m
+2026-12-01T10:00:07.0000000Z shell: /usr/bin/bash -e {0}
+2026-12-01T10:00:08.0000000Z ##[endgroup]
+2026-12-01T10:00:09.0000000Z ____________________ ERROR collecting tests/test_ops.py _____________________
+2026-12-01T10:00:10.0000000Z tests/test_ops.py:1: in <module>
+2026-12-01T10:00:11.0000000Z     from mathx.ops import clamp
+2026-12-01T10:00:12.0000000Z E     File "/home/runner/work/app/app/src/mathx/ops.py", line 1
+2026-12-01T10:00:13.0000000Z E       def clamp(value: int, low: int, high: int) -> int
+2026-12-01T10:00:14.0000000Z E                                                        ^
+2026-12-01T10:00:15.0000000Z E   SyntaxError: expected ':'
+2026-12-01T10:00:16.0000000Z ERROR tests/test_ops.py
+2026-12-01T10:00:17.0000000Z ##[error]Process completed with exit code 2.

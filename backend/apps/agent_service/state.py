@@ -1,0 +1,33 @@
+"""Typed LangGraph state (SPEC §4.2). Values are plain JSON-able data so checkpoints serialize."""
+
+from typing import Any, TypedDict
+
+
+class AgentState(TypedDict, total=False):
+    # identity
+    investigation_id: int
+    repository_id: int
+    workflow_run_id: int
+    repo_full_name: str
+    installation_id: int
+    commit_sha: str
+    # logs
+    logs: str
+    parsed_log: dict[str, Any]
+    # analysis
+    error_analysis: dict[str, Any]
+    repository_context: dict[str, Any]
+    root_cause: dict[str, Any]
+    confidence: float
+    # patching
+    proposed_patch: str
+    patch_ok: bool
+    patch_feedback: str
+    retry_count: int
+    validation_output: str
+    validation_status: str
+    # outcome
+    pull_request_url: str
+    final_status: str
+    status_reason: str
+    workspace_path: str

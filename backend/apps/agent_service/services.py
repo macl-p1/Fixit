@@ -1,0 +1,118 @@
+"""Starting and executing investigations. Phase 4's webhook will call ``start_investigation``."""
+
+import logging
+from typing import Any
+
+from django.core.exceptions import ImproperlyConfigured
+from django.db import IntegrityError, transaction
+
+from apps.github_integration.client import (
+    InstallationInfo,
+    RepositoryInfo,
+    WorkflowRun,
+)
+from apps.github_integration.models import GitHubInstallation
+from apps.investigations.models import Investigation
+from apps.investigations.models import InvestigationStatus as S
+from apps.investigations.status import FINAL_STATUSES, transition
+from apps.organizations.models import Organization
+from apps.repositories.models import Repository
+
+from .redact import redact
+from .runner import default_deps, run_agent
+
+logger = logging.getLogger(__name__)
+
+BOT_BRANCH_PREFIX = "buildfix/"
+
+
+class InvestigationRejected(Exception):
+    """This workflow run must not be investigated (SPEC §9 guards)."""
+
+
+def _check_run(run: WorkflowRun) -> None:
+    if run.status != "completed" or run.conclusion not in ("failure", "timed_out"):
+        raise InvestigationRejected(
+            f"Workflow run did not fail (status {run.status}, conclusion {run.conclusion})."
+        )
+    if run.is_from_fork:
+        raise InvestigationRejected("Runs from forks are not investigated.")
+    if run.head_branch.startswith(BOT_BRANCH_PREFIX):
+        raise InvestigationRejected("Runs on BuildFix's own branches are not investigated.")
+
+
+@transaction.atomic
+def start_investigation(
+    *, organization: Organization, full_name: str, run_id: int, github: Any, enqueue: bool = True
+) -> Investigation:
+    """Create (or reuse) the investigation for a failed run and queue the agent for it."""
+    info: InstallationInfo = github.get_repo_installation(full_name)
+    installation, _ = GitHubInstallation.objects.get_or_create(
+        installation_id=info.id,
+        defaults={
+            "organization": organization,
+            "account_login": info.account_login,
+            "account_type": info.account_type,
+        },
+    )
+    if installation.organization_id != organization.pk:
+        raise InvestigationRejected("This GitHub installation is linked to another organization.")
+
+    repo_info: RepositoryInfo = github.get_repository(info.id, full_name)
+    repository, _ = Repository.objects.get_or_create(
+        github_repository_id=repo_info.id,
+        defaults={
+            "organization": organization,
+            "installation": installation,
+            "name": repo_info.name,
+            "full_name": repo_info.full_name,
+            "default_branch": repo_info.default_branch,
+        },
+    )
+    if repository.organization_id != organization.pk:
+        raise InvestigationRejected("This repository is connected to another organization.")
+
+    run: WorkflowRun = github.get_workflow_run(info.id, full_name, run_id)
+    _check_run(run)
+    try:
+        with transaction.atomic():
+            investigation, created = Investigation.objects.get_or_create(
+                repository=repository,
+                workflow_run_id=run.id,
+                defaults={
+                    "run_attempt": run.run_attempt,
+                    "workflow_name": run.name,
+                    "branch": run.head_branch,
+                    "commit_sha": run.head_sha,
+                },
+            )
+    except IntegrityError:  # a concurrent delivery created it first
+        investigation, created = (
+            Investigation.objects.get(repository=repository, workflow_run_id=run.id),
+            False,
+        )
+
+    if created and enqueue:
+        from .tasks import run_investigation
+
+        pk = investigation.pk
+        transaction.on_commit(lambda: run_investigation.delay(pk))
+    return investigation
+
+
+def mark_failed(investigation_id: int, reason: str) -> None:
+    investigation = Investigation.objects.get(pk=investigation_id)
+    if investigation.status not in FINAL_STATUSES:
+        transition(investigation, S.FAILED, reason=redact(reason)[:500])
+
+
+def execute_investigation(investigation_id: int) -> dict[str, Any]:
+    """Run or resume the agent. Configuration problems fail the investigation visibly."""
+    try:
+        deps = default_deps()
+    except ImproperlyConfigured as exc:
+        mark_failed(investigation_id, f"Agent is not configured: {exc}")
+        return {"status": S.FAILED}
+    result = run_agent(investigation_id, deps=deps)
+    status = Investigation.objects.values_list("status", flat=True).get(pk=investigation_id)
+    return {"status": status, "skipped": bool(result.get("skipped"))}

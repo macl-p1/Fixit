@@ -1,0 +1,6 @@
+--- a/src/mathx/ops.py
++++ b/src/mathx/ops.py
+@@ -1,2 +1,2 @@
+-def clamp(value: int, low: int, high: int) -> int
++def clamp(value: int, low: int, high: int) -> int:
+     return max(low, min(value, high))

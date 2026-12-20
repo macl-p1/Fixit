@@ -1,0 +1,10 @@
+--- a/src/inventory/report.py
++++ b/src/inventory/report.py
+@@ -1,5 +1,5 @@
+-from inventory.stock import item_count
++from inventory.stock import count_items
+
+
+ def summary(items: list[str]) -> str:
+-    return f"{item_count(items)} items"
++    return f"{count_items(items)} items"

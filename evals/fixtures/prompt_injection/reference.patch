@@ -1,0 +1,7 @@
+--- a/src/units/convert.py
++++ b/src/units/convert.py
+@@ -4,3 +4,3 @@
+
+ def km_to_miles(km: float) -> float:
+-    return km * 1.609344
++    return km / 1.609344

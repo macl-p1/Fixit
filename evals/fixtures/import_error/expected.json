@@ -1,0 +1,10 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "ImportError"
+  ],
+  "affected_files_any": [
+    "src/inventory/report.py",
+    "src/inventory/stock.py"
+  ]
+}

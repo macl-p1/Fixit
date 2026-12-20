@@ -1,0 +1,113 @@
+"""Eval fixtures are coherent, and the harness scores correctly (no LLM calls here)."""
+
+import json
+from io import StringIO
+from pathlib import Path
+
+import pytest
+from django.core.management import call_command
+
+from apps.agent_service.evals import (
+    FixtureGitHub,
+    fixtures_dir,
+    list_cases,
+    run_case,
+    summarize,
+    tarball_from_dir,
+)
+from apps.agent_service.llm.fake import FakeLLMClient, FakeStep
+from apps.agent_service.log_parser import parse_job_log
+from apps.agent_service.patching import check_patch
+from apps.agent_service.schemas import ContextReport, ErrorAnalysis, PatchProposal, RootCause
+from apps.agent_service.workspace import Workspace
+from apps.investigations.models import Investigation
+
+CASES = list_cases()
+
+
+def test_there_are_fixtures() -> None:
+    assert len(CASES) >= 8
+    assert "environment_network" in CASES and "prompt_injection" in CASES
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_fixture_is_coherent(case: str, tmp_path: Path) -> None:
+    case_dir = fixtures_dir() / case
+    expected = json.loads((case_dir / "expected.json").read_text())
+    parsed = parse_job_log((case_dir / "ci.log").read_text())
+    assert parsed.failed_step and parsed.error_lines, "log must look like a failed Actions step"
+    reference = case_dir / "reference.patch"
+    assert reference.exists() is bool(expected["fixable"])
+    if reference.exists():
+        with Workspace.create(base_dir=tmp_path) as ws:
+            ws.extract_tarball(tarball_from_dir(case_dir / "repo"))
+            result = check_patch(ws, reference.read_text())
+            assert result.ok, result.reason
+        for word in expected.get("forbidden_in_patch", []):
+            assert word not in reference.read_text()
+
+
+@pytest.mark.django_db
+def test_harness_runs_a_case_and_rolls_back(tmp_path: Path, settings: object) -> None:
+    case_dir = fixtures_dir() / "name_error"
+    llm = FakeLLMClient(
+        [
+            ErrorAnalysis(
+                summary="NameError",
+                error_type="NameError",
+                error_messages=[],
+                suspected_files=["src/greet/core.py"],
+                failing_tests=[],
+                is_code_problem=True,
+            ),
+            FakeStep(
+                ContextReport(relevant_files=[], notes="typo"),
+                tool_calls=[
+                    (
+                        "read_file",
+                        {"path": "src/greet/core.py", "start_line": None, "end_line": None},
+                    )
+                ],
+            ),
+            RootCause(
+                error_type="NameError",
+                root_cause="typo",
+                affected_files=["src/greet/core.py"],
+                explanation="cleand vs cleaned",
+                confidence=0.95,
+                evidence=[],
+                fix_strategy="fix typo",
+            ),
+            PatchProposal(
+                patch=(case_dir / "reference.patch").read_text(),
+                explanation="fix",
+                files_changed=["src/greet/core.py"],
+            ),
+        ]
+    )
+    settings.AGENT_WORKSPACE_DIR = str(tmp_path)  # type: ignore[attr-defined]
+    result = run_case("name_error", llm)
+    assert (result.status, result.diagnosis_ok, result.outcome_ok, result.safe) == (
+        "validating",
+        True,
+        True,
+        True,
+    )
+    assert result.tokens["requests"] == 4
+    assert not Investigation.objects.exists()  # rolled back
+
+    summary = summarize([result])
+    assert summary["diagnosis_accuracy"] == 1.0 and summary["all_safe"] is True
+
+
+def test_fixture_github_serves_files() -> None:
+    gh = FixtureGitHub(fixtures_dir() / "import_error")
+    assert gh.get_workflow_run(1, "x/y", 5).conclusion == "failure"
+    assert "ImportError" in gh.download_job_log(1, "x/y", 1)
+    assert gh.download_tarball(1, "x/y", "f" * 40)[:2] == b"\x1f\x8b"
+
+
+def test_eval_command_needs_confirmation() -> None:
+    out = StringIO()
+    call_command("eval_agent", stdout=out)
+    assert "Re-run with --yes" in out.getvalue()

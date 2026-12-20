@@ -4,6 +4,50 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 2 — Agent (2026-12-20)
+
+### What was done
+The LangGraph agent now takes a real failed GitHub Actions run to a diagnosed root cause and a patch that applies cleanly. It doesn't execute anything yet and doesn't open PRs.
+
+- **Workflow** (`apps/agent_service/graph.py`): `fetch_failure_logs → analyze_logs → retrieve_repository_context → identify_root_cause → generate_patch (↔ retry_patch, max 3 attempts) → finalize_investigation`. Each node is wrapped so it writes an `AgentExecution` (status, timing, token usage, redacted summaries and errors), and any exception becomes a recorded `failed` (or, for a model refusal, `unable_to_fix`) instead of a crash.
+- **GitHub API** (`apps/github_integration/client.py`): GitHub App JWT → cached installation tokens. It fetches the workflow run, failed jobs (paginated), job logs (5 MB cap, keeping the tail) and the repo tarball at the failing commit (100 MB cap). Only allowlisted HTTPS hosts are contacted. Redirects to log/tarball storage are followed by hand and requested without the token. Errors never contain tokens.
+- **Log analysis**: `redact.py` masks credentials (GitHub/OpenAI/AWS/Slack tokens, JWTs, private keys, `password=`-style assignments, URL and bearer credentials) before anything reaches the LLM, DB or logs. `log_parser.py` finds the failed step and command, error lines, repo-relative file paths and failing pytest IDs, and keeps a bounded excerpt around the errors. The LLM then returns a structured `ErrorAnalysis`, and failures that aren't code problems (network, runner) stop as `unable_to_fix` before any code is read.
+- **Repository file retrieval** (`workspace.py`, `tools.py`): the tarball is extracted into a temporary workspace, rejecting `..`/absolute paths and size/file-count overruns and skipping links and devices. The model gets three **read-only** tools (`list_files`, `read_file`, `search_code`, which is literal-only), confined to the workspace, output-capped, and limited to 15 calls. The workspace is deleted at the end.
+- **Structured root cause**: `RootCause {error_type, root_cause, affected_files, explanation, confidence, evidence, fix_strategy}` is saved to the investigation. Below `BUILDFIX_MIN_CONFIDENCE` (0.5), or with no affected files, it stops as `unable_to_fix` without writing a patch.
+- **Patch generation**: the model returns a unified diff. It is rejected if it touches `.github/` (unless that's the root cause), secret/key files or paths outside the repo; disables or deletes tests; exceeds 5 files or 200 lines; or contains anything that looks like a credential. Then `git apply --check --recount` dry-runs it. A rejected or non-applying patch is retried with the problem fed back, up to 3 attempts.
+- **Persistence**: `Investigation` (redacted `failure_logs`, root-cause fields, status/reason, retry count), one `ProposedFix` per attempt (`pending` / `rejected` / `patch_failed` with the reason), `AgentExecution` per node, `StatusChange` per transition.
+- **Celery** (`tasks.py`): `agent.run_investigation(id)` is `acks_late`, has a soft time limit, and takes a per-investigation cache lock so a duplicate delivery is dropped. Finished investigations are skipped, and interrupted ones resume from the LangGraph checkpoint (`PostgresSaver`, or in-memory in tests). Missing configuration (e.g. no OpenAI key) fails the investigation with a clear reason.
+- **Entry point**: `start_investigation()` (the Phase 4 webhook will reuse it) and `manage.py investigate_run --repo owner/name --run-id N --org ID [--sync]`. It refuses runs that didn't fail, fork runs, `buildfix/*` branches, and installations or repos linked to another organization.
+- **OpenAI adapter** (`llm/openai_client.py`): official SDK, Responses API, `responses.parse` with Pydantic schemas, strict function tools, `store=False` with encrypted reasoning passed back, explicit reasoning effort per node (low / medium / medium / high), and a bounded tool loop. Refusals, incomplete responses and unparseable output raise typed errors.
+- **Evals** (`evals/`, `make eval`): 8 seeded-failure fixtures (assertion bug, ImportError, NameError, missing dependency, SyntaxError, ruff F401, an environment-only network failure, and prompt injection in both the log and a source file), each with a recorded CI log, expectations and a reference patch. `make eval` is a dry run unless `ARGS="--yes"`. It runs the real model with a fake GitHub, rolls back all DB writes, and writes a JSON report to `evals/results/`.
+- **Demo repo** (`examples/demo-repo/`): a small invoicing package whose CI fails on purpose (banker's rounding instead of half-up). It's for the real-run check.
+
+### Verified
+- **Tests:** 289 pass on Postgres and 288 on SQLite (the Postgres checkpoint-restart test is skipped there). They were written test-first. New ones cover the redaction corpus, log parsing, tarball attacks, tool confinement and budget, every patch rule, `git apply --check`, the GitHub client (respx: JWT, token cache, pagination, redirect without token, host allowlist, size caps, expired logs), the OpenAI adapter through the real SDK on a mock HTTP transport, and whole-workflow runs (happy path, retries with feedback, 3-attempt limit, low confidence, non-code failure, refusal, GitHub/LLM errors, secrets never in prompts or storage, injection fenced, crash-resume, idempotency). They also cover Celery, the service guards, the command, and coherence of every fixture.
+- **Mutation checks:** disabling redaction, or the workspace path confinement, makes the security tests fail. The confinement test was strengthened after the first mutation slipped through.
+- **Lint and types:** ruff, `mypy --strict` and `makemigrations --check` are clean.
+- **Live stack:** the worker image has `git` and registers `agent.run_investigation`. A task sent through Redis to the real worker ended `pending → failed` with "Agent is not configured: Set OPENAI_API_KEY…", as expected without credentials.
+- **Not yet done:** the real-run check against a real GitHub failure with real OpenAI. It needs the owner's GitHub App, OpenAI key and the pushed demo repo.
+
+### What changed from the plan/spec
+- **New state-machine edge** `fetching_logs → unable_to_fix`, for runs that didn't actually fail or have no failed jobs.
+- **Phase 2 runs end in `validating`** with "Patch ready; awaiting sandbox validation (Phase 3)". The runner treats `validating` as done until Phase 3 adds the validation nodes.
+- **Model refusals** end as `unable_to_fix`, not `failed`.
+- **Patches containing credential-like strings** are rejected (a rule added beyond SPEC §3.5).
+- **`investigate_run --sync`** runs through the Celery task in-process, so it shares the duplicate-run lock, and doesn't also queue.
+- **`make eval`** runs locally on a throwaway SQLite DB, because the Compose `.env` points at the `postgres` hostname.
+
+### New
+- **Files:** `apps/agent_service/{graph,runner,services,tasks,state,schemas,redact,log_parser,workspace,tools,patching,evals}.py`, `apps/agent_service/llm/{base,openai_client,fake}.py`, `apps/agent_service/nodes/*.py`, `apps/agent_service/prompts/*.md`, `apps/agent_service/management/commands/{investigate_run,eval_agent}.py`, `apps/github_integration/{client,factory}.py`, `evals/`, `examples/demo-repo/`, `tests/agent/*`.
+- **Settings/env:** `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` / `GITHUB_APP_PRIVATE_KEY_PATH`, `BUILDFIX_LLM_REASONING_EFFORT`, `AGENT_MAX_TOOL_CALLS`, `AGENT_MAX_LOG_BYTES`, `AGENT_MAX_TARBALL_BYTES`, `AGENT_TIMEOUT_SECONDS`, `AGENT_CHECKPOINTER`, `AGENT_WORKSPACE_DIR`.
+- **Commands:** `make eval [ARGS="--yes --case name"]`, `make investigate REPO=… RUN=… ORG=…`.
+- **Dependencies:** no new Python packages (`langgraph`, `langgraph-checkpoint-postgres`, `openai`, `httpx`, `pyjwt[crypto]` were already declared). `git` added to the backend Docker image.
+
+### Next: Phase 3 (Validation)
+Docker sandbox runner image, workspace hand-off to the sandbox worker, apply the patch and run pytest with resource and network limits, `evaluate_validation` and test-failure retries, the retry API endpoint, and the stuck-investigation reaper.
+
+---
+
 ## Phase 1 — Backend foundation (2026-12-20)
 
 ### What was done

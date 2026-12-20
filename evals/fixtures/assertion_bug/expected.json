@@ -1,0 +1,9 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "Assertion"
+  ],
+  "affected_files_any": [
+    "src/shop/pricing.py"
+  ]
+}

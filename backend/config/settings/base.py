@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "apps.repositories",
     "apps.investigations",
     "apps.pull_requests",
+    "apps.agent_service",
 ]
 
 MIDDLEWARE = [
@@ -146,6 +147,20 @@ OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
 # Agent limits (SPEC §3.4, §3.7)
 BUILDFIX_MAX_PATCH_ATTEMPTS = env.int("BUILDFIX_MAX_PATCH_ATTEMPTS", default=3)
 BUILDFIX_MIN_CONFIDENCE = env.float("BUILDFIX_MIN_CONFIDENCE", default=0.5)
+BUILDFIX_LLM_REASONING_EFFORT = env("BUILDFIX_LLM_REASONING_EFFORT", default="medium")
+
+# Agent runtime (PLAN Phase 2)
+AGENT_MAX_TOOL_CALLS = env.int("AGENT_MAX_TOOL_CALLS", default=15)
+AGENT_MAX_LOG_BYTES = env.int("AGENT_MAX_LOG_BYTES", default=5 * 1024 * 1024)
+AGENT_MAX_TARBALL_BYTES = env.int("AGENT_MAX_TARBALL_BYTES", default=100 * 1024 * 1024)
+AGENT_TIMEOUT_SECONDS = env.int("AGENT_TIMEOUT_SECONDS", default=600)
+AGENT_CHECKPOINTER = env("AGENT_CHECKPOINTER", default="postgres")  # "postgres" or "memory"
+AGENT_WORKSPACE_DIR = env("AGENT_WORKSPACE_DIR", default="") or None
+
+# GitHub App (SPEC §3.2). Private key: inline PEM or a file path.
+GITHUB_APP_ID = env("GITHUB_APP_ID", default="")
+GITHUB_APP_PRIVATE_KEY = env("GITHUB_APP_PRIVATE_KEY", default="")
+GITHUB_APP_PRIVATE_KEY_PATH = env("GITHUB_APP_PRIVATE_KEY_PATH", default="")
 
 LOGGING = {
     "version": 1,

@@ -1,0 +1,101 @@
+"""Shared plumbing for agent nodes: dependencies, status changes, workspace, file excerpts."""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from django.conf import settings
+
+from apps.github_integration.client import Job, WorkflowRun
+from apps.investigations.models import Investigation
+from apps.investigations.models import InvestigationStatus as S
+from apps.investigations.status import transition
+
+from ..llm.base import LLMClient, LLMResult, TokenUsage
+from ..prompts import render
+from ..state import AgentState
+from ..workspace import Workspace
+
+MAX_FILE_CHARS = 15_000
+MAX_CONTEXT_CHARS = 80_000
+
+
+class GitHubAPI(Protocol):
+    """The subset of GitHubClient the agent uses (lets tests pass a fake)."""
+
+    def get_workflow_run(
+        self, installation_id: int, full_name: str, run_id: int
+    ) -> WorkflowRun: ...
+    def list_failed_jobs(self, installation_id: int, full_name: str, run_id: int) -> list[Job]: ...
+    def download_job_log(self, installation_id: int, full_name: str, job_id: int) -> str: ...
+    def download_tarball(self, installation_id: int, full_name: str, sha: str) -> bytes: ...
+
+
+@dataclass
+class AgentDeps:
+    llm: LLMClient
+    github: GitHubAPI
+
+
+@dataclass
+class NodeContext:
+    deps: AgentDeps
+    investigation: Investigation
+    state: AgentState
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    summary: str = ""
+
+    def track(self, result: LLMResult[Any]) -> None:
+        self.usage = self.usage.add(result.usage)
+
+    def advance(self, target: S, reason: str = "") -> None:
+        """Move to ``target`` unless already there (re-running a node after a crash is safe)."""
+        self.investigation.refresh_from_db(
+            fields=["status", "status_reason", "retry_count", "started_at", "completed_at"]
+        )
+        if self.investigation.status != target:
+            transition(self.investigation, target, reason=reason)
+
+    def workspace(self) -> Workspace:
+        """The repo at the failing commit; downloaded again if a resumed run lost it."""
+        path = self.state.get("workspace_path")
+        if path and Path(path).is_dir() and any(Path(path).iterdir()):
+            return Workspace(Path(path))
+        base = Path(settings.AGENT_WORKSPACE_DIR) if settings.AGENT_WORKSPACE_DIR else None
+        workspace = Workspace.create(base_dir=base, prefix=f"buildfix-{self.investigation.pk}-")
+        data = self.deps.github.download_tarball(
+            self.state["installation_id"], self.state["repo_full_name"], self.state["commit_sha"]
+        )
+        workspace.extract_tarball(data, max_bytes=settings.AGENT_MAX_TARBALL_BYTES * 4)
+        self.state["workspace_path"] = str(workspace.root)
+        return workspace
+
+
+def system_prompt(name: str) -> str:
+    return render(name, rules=render("_rules"))
+
+
+def as_json(data: Any) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False)
+
+
+def read_excerpt(workspace: Workspace, path: str, max_chars: int = MAX_FILE_CHARS) -> str | None:
+    try:
+        target = workspace.resolve(path)
+    except Exception:  # noqa: BLE001 - any bad path is simply not available
+        return None
+    if not target.is_file():
+        return None
+    try:
+        text = target.read_text()
+    except (UnicodeDecodeError, OSError):
+        return None
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n… [file truncated]"
+    return text
+
+
+def file_block(path: str, content: str) -> str:
+    safe = content.replace("</file>", "<\\/file>")
+    return f'<file path="{path}">\n{safe}\n</file>'

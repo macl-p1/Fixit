@@ -1,0 +1,7 @@
+--- a/src/shop/pricing.py
++++ b/src/shop/pricing.py
+@@ -1,3 +1,3 @@
+ def apply_discount(price: float, percent: float) -> float:
+     """Return the price after a percentage discount."""
+-    return round(price * (1 - percent), 2)
++    return round(price * (1 - percent / 100), 2)

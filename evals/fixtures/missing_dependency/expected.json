@@ -1,0 +1,12 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "ModuleNotFoundError",
+    "ImportError",
+    "Dependency"
+  ],
+  "affected_files_any": [
+    "requirements.txt",
+    "pyproject.toml"
+  ]
+}

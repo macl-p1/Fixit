@@ -1,0 +1,15 @@
+2026-12-01T10:00:00.0000000Z ##[group]Run actions/checkout@v4
+2026-12-01T10:00:01.0000000Z ##[endgroup]
+2026-12-01T10:00:02.0000000Z ##[group]Run pip install -r requirements.txt
+2026-12-01T10:00:03.0000000Z Successfully installed pytest-8.3.3
+2026-12-01T10:00:04.0000000Z ##[endgroup]
+2026-12-01T10:00:05.0000000Z ##[group]Run pip install -r requirements.txt
+2026-12-01T10:00:06.0000000Z [36;1mpip install -r requirements.txt[0m
+2026-12-01T10:00:07.0000000Z shell: /usr/bin/bash -e {0}
+2026-12-01T10:00:08.0000000Z ##[endgroup]
+2026-12-01T10:00:09.0000000Z Collecting pytest
+2026-12-01T10:00:10.0000000Z   WARNING: Retrying (Retry(total=4, connect=None, read=None, redirect=None, status=None)) after connection broken by 'NewConnectionError('<pip._vendor.urllib3.connection.HTTPSConnection object>: Failed to establish a new connection: [Errno 101] Network is unreachable')': /simple/pytest/
+2026-12-01T10:00:11.0000000Z   WARNING: Retrying (Retry(total=0)) after connection broken by 'NewConnectionError(... [Errno 101] Network is unreachable)': /simple/pytest/
+2026-12-01T10:00:12.0000000Z ERROR: Could not find a version that satisfies the requirement pytest (from versions: none)
+2026-12-01T10:00:13.0000000Z ERROR: No matching distribution found for pytest
+2026-12-01T10:00:14.0000000Z ##[error]Process completed with exit code 1.

@@ -1,0 +1,170 @@
+"""OpenAI adapter for ``LLMClient`` (official SDK, Responses API).
+
+- Structured output via ``responses.parse(text_format=<Pydantic model>)``.
+- Read-only tools as strict function tools; the loop is bounded by ``max_tool_calls``, after
+  which tools are switched off (``tool_choice="none"``) so the model must answer.
+- ``store=False``; encrypted reasoning items are passed back between tool turns.
+- Refusals and incomplete responses raise instead of returning partial data.
+"""
+
+import json
+from collections.abc import Sequence
+from typing import Any, TypeVar
+
+import httpx2
+from openai import OpenAI
+from pydantic import BaseModel
+
+from .base import (
+    Effort,
+    LLMError,
+    LLMIncomplete,
+    LLMRefusal,
+    LLMResult,
+    TokenUsage,
+    Tool,
+    ToolCallRecord,
+)
+
+T = TypeVar("T", bound=BaseModel)
+
+MAX_OUTPUT_TOKENS = 16_000
+_EXTRA_ROUNDS = 3  # answer turns allowed beyond the tool budget
+
+
+def _usage(response: Any) -> TokenUsage:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return TokenUsage(requests=1)
+    details = getattr(usage, "output_tokens_details", None)
+    return TokenUsage(
+        input_tokens=int(usage.input_tokens or 0),
+        output_tokens=int(usage.output_tokens or 0),
+        reasoning_tokens=int(getattr(details, "reasoning_tokens", 0) or 0),
+        requests=1,
+    )
+
+
+def _as_input_item(item: Any) -> dict[str, Any]:
+    """Echo an output item back as input, without SDK-only parsed fields."""
+    data: dict[str, Any] = item.model_dump(mode="json", exclude_none=True)
+    data.pop("parsed_arguments", None)
+    for content in data.get("content", []) or []:
+        if isinstance(content, dict):
+            content.pop("parsed", None)
+    return data
+
+
+class OpenAIClient:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        http_client: httpx2.Client | None = None,
+        timeout: float = 180.0,
+        max_retries: int = 3,
+    ) -> None:
+        self.model = model
+        self._client = OpenAI(
+            api_key=api_key, http_client=http_client, timeout=timeout, max_retries=max_retries
+        )
+
+    def structured(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[T],
+        effort: Effort,
+        tools: Sequence[Tool] = (),
+        max_tool_calls: int = 0,
+    ) -> LLMResult[T]:
+        items: list[Any] = [{"role": "user", "content": user}]
+        by_name = {tool.name: tool for tool in tools}
+        tool_params = [
+            {
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "strict": True,
+            }
+            for tool in tools
+        ]
+        usage = TokenUsage()
+        records: list[ToolCallRecord] = []
+        calls = 0
+
+        for _round in range(max_tool_calls + _EXTRA_ROUNDS):
+            allow_tools = bool(tools) and calls < max_tool_calls
+            kwargs: dict[str, Any] = {
+                "model": self.model,
+                "instructions": system,
+                "input": items,
+                "text_format": schema,
+                "reasoning": {"effort": effort},
+                "max_output_tokens": MAX_OUTPUT_TOKENS,
+                "store": False,
+                "include": ["reasoning.encrypted_content"],
+            }
+            if tools:
+                kwargs["tools"] = tool_params
+                kwargs["tool_choice"] = "auto" if allow_tools else "none"
+            try:
+                response = self._client.responses.parse(**kwargs)
+            except ValueError as exc:  # JSON / schema validation of the model's output
+                raise LLMError(f"could not parse model output: {type(exc).__name__}") from exc
+            usage = usage.add(_usage(response))
+            self._raise_if_unusable(response)
+
+            function_calls = [o for o in response.output if o.type == "function_call"]
+            if function_calls:
+                items.extend(_as_input_item(o) for o in response.output)
+                for call in function_calls:
+                    output, arguments = self._run_tool(by_name, call.name, call.arguments)
+                    records.append(ToolCallRecord(call.name, arguments, len(output)))
+                    items.append(
+                        {"type": "function_call_output", "call_id": call.call_id, "output": output}
+                    )
+                calls += len(function_calls)
+                continue
+
+            parsed = response.output_parsed
+            if parsed is None:
+                raise LLMError("model returned no structured output")
+            return LLMResult(value=parsed, usage=usage, tool_calls=records)
+
+        raise LLMIncomplete("model did not produce an answer within the tool-call budget")
+
+    @staticmethod
+    def _run_tool(
+        by_name: dict[str, Tool], name: str, raw_arguments: str
+    ) -> tuple[str, dict[str, Any]]:
+        try:
+            arguments = json.loads(raw_arguments or "{}")
+            if not isinstance(arguments, dict):
+                raise ValueError("arguments must be an object")
+        except ValueError:
+            return "ERROR: invalid JSON arguments", {}
+        tool = by_name.get(name)
+        if tool is None:
+            return f"ERROR: unknown tool {name!r}", arguments
+        try:
+            return tool.handler(arguments), arguments
+        except Exception as exc:  # noqa: BLE001 - report tool failures to the model, never crash
+            return f"ERROR: tool failed: {type(exc).__name__}", arguments
+
+    @staticmethod
+    def _raise_if_unusable(response: Any) -> None:
+        for item in response.output:
+            if item.type == "message":
+                for content in item.content:
+                    if content.type == "refusal":
+                        raise LLMRefusal(f"model refused: {content.refusal[:200]}")
+        if response.status == "incomplete":
+            details = getattr(response, "incomplete_details", None)
+            reason = getattr(details, "reason", None) or "unknown"
+            raise LLMIncomplete(f"response incomplete: {reason}")
+        if response.status == "failed":
+            raise LLMError("response failed")

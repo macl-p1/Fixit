@@ -3,7 +3,7 @@ BACKEND := cd backend &&
 UV := uv run
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs ps migrate makemigrations shell superuser test lint fmt openapi eval
+.PHONY: help env up down logs ps migrate makemigrations shell superuser test lint fmt openapi eval investigate
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -47,5 +47,13 @@ fmt: ## Auto-format and auto-fix lint
 openapi: ## Write the OpenAPI schema to backend/openapi.yaml
 	$(BACKEND) DJANGO_SETTINGS_MODULE=config.settings.test $(UV) python manage.py spectacular --file openapi.yaml --validate
 
-eval: ## Run the agent against evals/fixtures (REAL LLM, costs money) - Phase 2
-	@echo "Not implemented yet (Phase 2)."; exit 1
+EVAL_DB := /tmp/buildfix-eval.sqlite3
+
+eval: env ## Agent vs evals/fixtures. Dry run by default; ARGS="--yes" makes real OpenAI calls
+	$(BACKEND) DATABASE_URL=sqlite:///$(EVAL_DB) DJANGO_SETTINGS_MODULE=config.settings.dev \
+		$(UV) python manage.py migrate -v0 && \
+		DATABASE_URL=sqlite:///$(EVAL_DB) DJANGO_SETTINGS_MODULE=config.settings.dev \
+		$(UV) python manage.py eval_agent $(ARGS)
+
+investigate: ## Investigate a real failed run: make investigate REPO=owner/name RUN=123 ORG=1
+	$(COMPOSE) exec api python manage.py investigate_run --repo $(REPO) --run-id $(RUN) --org $(ORG)

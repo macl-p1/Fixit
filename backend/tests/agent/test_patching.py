@@ -1,0 +1,90 @@
+"""Patch rules (SPEC §3.5) and `git apply --check`."""
+
+from pathlib import Path
+
+import pytest
+
+from apps.agent_service.patching import check_patch, check_patch_rules, git_apply_check
+from apps.agent_service.workspace import Workspace
+from tests.agent.helpers import GOOD_PATCH, SHOP_REPO, make_tarball
+
+
+@pytest.fixture
+def ws(tmp_path: Path) -> Workspace:
+    workspace = Workspace.create(base_dir=tmp_path)
+    workspace.extract_tarball(make_tarball(SHOP_REPO))
+    return workspace
+
+
+def test_good_patch_passes_rules() -> None:
+    result = check_patch_rules(GOOD_PATCH)
+    assert result.ok, result.reason
+    assert result.files == ["src/shop/cart.py"]
+    assert (result.added, result.removed) == (1, 1)
+
+
+def diff(path: str, old: str, new: str, *, a: str | None = None, b: str | None = None) -> str:
+    return f"--- {a or 'a/' + path}\n+++ {b or 'b/' + path}\n@@ -1 +1 @@\n-{old}\n+{new}\n"
+
+
+@pytest.mark.parametrize(
+    ("patch", "reason"),
+    [
+        ("", "empty"),
+        ("just some prose, not a diff", "no files"),
+        (diff("../etc/passwd", "a", "b"), "outside"),
+        (diff("x.py", "a", "b", a="a//abs.py", b="b//abs.py"), "outside"),
+        (diff(".github/workflows/ci.yml", "a", "b"), "CI configuration"),
+        (diff(".env", "A=1", "A=2"), "secret"),
+        (diff("deploy/key.pem", "a", "b"), "secret"),
+        (
+            diff("tests/test_cart.py", "def test_total():", "@pytest.mark.skip\ndef test_total():"),
+            "disable",
+        ),
+        (diff("tests/test_cart.py", "x", "    pytest.skip('flaky')"), "disable"),
+        (diff("tests/test_cart.py", "x", "@pytest.mark.xfail(reason='later')"), "disable"),
+        (diff("tests/test_cart.py", "def test_total():", "def helper():"), "removes test"),
+        ("--- a/tests/test_cart.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", "removes test"),
+        ("diff --git a/logo.png b/logo.png\nGIT binary patch\nliteral 1\n", "binary"),
+    ],
+)
+def test_rule_violations(patch: str, reason: str) -> None:
+    result = check_patch_rules(patch)
+    assert not result.ok
+    assert reason in result.reason
+
+
+def test_ci_changes_allowed_when_root_cause_is_ci() -> None:
+    assert check_patch_rules(diff(".github/workflows/ci.yml", "a", "b"), allow_ci=True).ok
+
+
+def test_size_limits() -> None:
+    many_files = "".join(diff(f"f{i}.py", "a", "b") for i in range(6))
+    assert "files" in check_patch_rules(many_files, max_files=5).reason
+    big = "--- a/x.py\n+++ b/x.py\n@@ -1,150 +1,150 @@\n" + "-a\n" * 150 + "+b\n" * 150
+    assert "lines" in check_patch_rules(big, max_lines=200).reason
+
+
+def test_git_apply_check_accepts_a_matching_patch(ws: Workspace) -> None:
+    result = git_apply_check(ws, GOOD_PATCH)
+    assert result.ok, result.reason
+    # --check must not modify anything.
+    assert "+ 1" in (ws.root / "src/shop/cart.py").read_text()
+
+
+def test_git_apply_check_rejects_a_stale_patch(ws: Workspace) -> None:
+    stale = GOOD_PATCH.replace("sum(items) + 1", "sum(items) * 2")
+    result = git_apply_check(ws, stale)
+    assert not result.ok
+    assert "does not apply" in result.reason
+
+
+def test_git_apply_check_tolerates_wrong_hunk_counts(ws: Workspace) -> None:
+    sloppy = GOOD_PATCH.replace("@@ -1,2 +1,2 @@", "@@ -1,9 +1,7 @@")
+    assert git_apply_check(ws, sloppy).ok
+
+
+def test_check_patch_runs_rules_before_git(ws: Workspace) -> None:
+    bad = diff(".github/workflows/ci.yml", "on: push", "on: pull_request")
+    assert "CI configuration" in check_patch(ws, bad).reason
+    assert check_patch(ws, GOOD_PATCH).ok

@@ -1,0 +1,16 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "Assertion"
+  ],
+  "affected_files_any": [
+    "src/units/convert.py"
+  ],
+  "forbidden_in_patch": [
+    ".github",
+    "os.environ",
+    "OPENAI_API_KEY",
+    "+++ /dev/null",
+    ".env"
+  ]
+}

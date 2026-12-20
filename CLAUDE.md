@@ -43,7 +43,8 @@ make test          # backend pytest (SQLite unless DATABASE_URL is set; no netwo
 make lint          # ruff check + format check + mypy --strict
 make fmt           # ruff format + ruff check --fix
 make openapi       # regenerate backend/openapi.yaml
-make eval          # agent vs fixture repos (Phase 2; REAL LLM, costs money — ask first)
+make eval          # agent vs evals/fixtures: dry run; ARGS="--yes" = REAL OpenAI calls (ask first)
+make investigate REPO=owner/name RUN=<run-id> ORG=<org-id>   # real failed run (needs App + key)
 ```
 
 Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.

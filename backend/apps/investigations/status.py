@@ -15,7 +15,8 @@ FINAL_STATUSES: frozenset[S] = frozenset({S.COMPLETED, S.FAILED, S.UNABLE_TO_FIX
 
 _TRANSITIONS: dict[S, frozenset[S]] = {
     S.PENDING: frozenset({S.FETCHING_LOGS}),
-    S.FETCHING_LOGS: frozenset({S.ANALYZING}),
+    # unable_to_fix here: the run didn't actually fail, or it has no failed jobs.
+    S.FETCHING_LOGS: frozenset({S.ANALYZING, S.UNABLE_TO_FIX}),
     S.ANALYZING: frozenset({S.GENERATING_PATCH, S.UNABLE_TO_FIX}),
     S.GENERATING_PATCH: frozenset({S.VALIDATING, S.RETRYING, S.UNABLE_TO_FIX}),
     S.VALIDATING: frozenset({S.CREATING_PR, S.RETRYING, S.UNABLE_TO_FIX}),

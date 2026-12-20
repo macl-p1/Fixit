@@ -1,0 +1,9 @@
+{
+  "fixable": true,
+  "error_type_any": [
+    "NameError"
+  ],
+  "affected_files_any": [
+    "src/greet/core.py"
+  ]
+}
