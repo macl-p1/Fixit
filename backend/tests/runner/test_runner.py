@@ -206,6 +206,14 @@ def test_happy_path() -> None:
     assert api.posted == [(1, result_payload(RESULT))]
 
 
+def test_claim_env_is_forwarded_to_the_executor() -> None:
+    api, ex = FakeApi(), FakeExecutor()
+    runner, _ = make(api, ex)
+    job_claim = replace(claim(1, "patched"), env={"INVOICE_CURRENCY": "EUR"})
+    assert runner.process(job_claim) == "posted"
+    assert ex.jobs[0].env == {"INVOICE_CURRENCY": "EUR"}
+
+
 def test_bad_archive_never_runs_and_reports_a_setup_error() -> None:
     api, ex = FakeApi(), FakeExecutor()
     runner, _ = make(

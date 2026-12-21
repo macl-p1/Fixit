@@ -33,17 +33,44 @@ class GitHubAPI(Protocol):
     # Phase 4: opening the pull request
     def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo: ...
     def create_tree(
-        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        base_tree: str,
+        entries: list[dict[str, Any]],
+        workflows: bool = False,
     ) -> str: ...
     def create_commit(
-        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        message: str,
+        tree: str,
+        parents: list[str],
+        workflows: bool = False,
     ) -> str: ...
     def create_ref(
-        self, installation_id: int, full_name: str, *, branch: str, sha: str
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        branch: str,
+        sha: str,
+        workflows: bool = False,
     ) -> None: ...
     def get_ref_sha(self, installation_id: int, full_name: str, branch: str) -> str | None: ...
     def create_pull(
-        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str,
+        workflows: bool = False,
     ) -> PullInfo: ...
     def find_open_pull(
         self, installation_id: int, full_name: str, branch: str

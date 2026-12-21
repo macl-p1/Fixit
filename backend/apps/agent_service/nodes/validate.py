@@ -13,6 +13,7 @@ from apps.agent_service.state import AgentState
 from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import max_patch_attempts
+from apps.sandbox_service.ci_env import ci_environment
 from apps.sandbox_service.commands import check_command, is_pytest
 from apps.sandbox_service.install import install_commands
 from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
@@ -86,11 +87,13 @@ def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             ),
         }
         installs = {"patched": install_commands(work)}
+        envs = {"patched": ci_environment(work, inv.workflow_name)}
         if needs_baseline(inv, check_command(state.get("parsed_log", {}).get("command"))):
             archives["baseline"] = write_archive(
                 pristine.root, investigation_id=inv.pk, run_number=inv.run_number, label="baseline"
             )
             installs["baseline"] = install_commands(pristine.root)
+            envs["baseline"] = ci_environment(pristine.root, inv.workflow_name)
     finally:
         shutil.rmtree(copy_root, ignore_errors=True)
 
@@ -100,6 +103,7 @@ def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         "sandbox_archives": archives,
         "check_command": command,
         "sandbox_installs": installs,
+        "sandbox_envs": envs,
     }
 
 
@@ -148,6 +152,7 @@ def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     archives = state.get("sandbox_archives", {})
     needed = [RunKind.PATCHED] + ([RunKind.BASELINE] if "baseline" in archives else [])
     installs = state.get("sandbox_installs", {})
+    envs = state.get("sandbox_envs", {})
     fix = _fix(ctx)
     created = False
     for kind in needed:
@@ -161,6 +166,7 @@ def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
                 "archive": archives.get(kind, ""),
                 "check_command": state.get("check_command", []),
                 "install_commands": installs.get(kind, []),
+                "ci_env": envs.get(kind, {}),
             },
         )
         created = created or was_created

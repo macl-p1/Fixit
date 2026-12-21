@@ -68,23 +68,52 @@ class FixtureGitHub:
         return CommitInfo(sha, "eval-tree", [])
 
     def create_tree(
-        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        base_tree: str,
+        entries: list[dict[str, Any]],
+        workflows: bool = False,
     ) -> str:
         return "eval-tree-patched"
 
     def create_commit(
-        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        message: str,
+        tree: str,
+        parents: list[str],
+        workflows: bool = False,
     ) -> str:
         return "e" * 40
 
-    def create_ref(self, installation_id: int, full_name: str, *, branch: str, sha: str) -> None:
+    def create_ref(
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        branch: str,
+        sha: str,
+        workflows: bool = False,
+    ) -> None:
         return None
 
     def get_ref_sha(self, installation_id: int, full_name: str, branch: str) -> str | None:
         return None
 
     def create_pull(
-        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str,
+        workflows: bool = False,
     ) -> PullInfo:
         return PullInfo(1, f"https://example.invalid/{full_name}/pull/1")
 

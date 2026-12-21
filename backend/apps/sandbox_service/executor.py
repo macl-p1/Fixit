@@ -47,6 +47,7 @@ from .commands import (
     safe_node_id,
     with_reporting,
 )
+from .env_policy import EnvRejected, check_env
 from .install import is_allowed_install
 from .junit import MAX_REPORT_BYTES, Report, ReportStatus, parse_report
 
@@ -124,6 +125,9 @@ class SandboxJob:
     # Patched runs only: node IDs that already failed in the baseline. Any other failing test
     # is re-run once on its own to tell a regression from a flaky test. None = no re-run.
     known_failures: list[str] | None = None
+    # Plain `env:` values from the failing workflow (ci_env.py). Test step only, re-checked
+    # here, and the sandbox's own ENVIRONMENT always wins.
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -274,6 +278,11 @@ class DockerExecutor:
         if not all(is_allowed_install(cmd) for cmd in job.install):
             result.error = "install command not allowed"
             return result
+        try:
+            test_env = {**check_env(job.env), **ENVIRONMENT}
+        except EnvRejected as exc:
+            result.error = f"CI environment not allowed: {exc}"
+            return result
 
         output: list[str] = []
         container = None
@@ -341,7 +350,7 @@ class DockerExecutor:
             command = in_venv(job.check)
             check = with_reporting(command)
             began = time.monotonic()
-            code, text = self._exec(container, check, self.limits.test_timeout)
+            code, text = self._exec(container, check, self.limits.test_timeout, env=test_env)
             output.append(f"$ {' '.join(command)}\n{text}")
             result.exit_code = code
             result.timed_out = _timed_out(code, time.monotonic() - began, self.limits.test_timeout)
@@ -356,7 +365,12 @@ class DockerExecutor:
                 result.test_results = report.tests if report.status == ReportStatus.OK else None
                 if job.known_failures is not None and not result.timed_out and code in (0, 1):
                     result.rerun = self._rerun_new_failures(
-                        container, result.test_results, job.known_failures, output, job.check
+                        container,
+                        result.test_results,
+                        job.known_failures,
+                        output,
+                        job.check,
+                        env=test_env,
                     )
             return result
         except Exception as exc:
@@ -561,6 +575,7 @@ class DockerExecutor:
         known_failures: list[str],
         output: list[str],
         check: list[str],
+        env: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Re-run, once and on their own, the failing tests that didn't fail in the baseline.
 
@@ -595,7 +610,7 @@ class DockerExecutor:
             }
         timeout = self._rerun_timeout()
         began = time.monotonic()
-        code, text = self._exec(container, argv, timeout)
+        code, text = self._exec(container, argv, timeout, env=env)
         output.append(f"$ {' '.join(argv)}  # isolated re-run of new failures\n{text}")
         timed_out = _timed_out(code, time.monotonic() - began, timeout)
         report = parse_report(None) if timed_out else self._report(container, RERUN_JUNIT_PATH)

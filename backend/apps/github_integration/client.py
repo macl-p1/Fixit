@@ -37,6 +37,9 @@ _LINK_NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 # permissions it needs. Reading logs, runs and code never holds write access.
 READ = {"actions": "read", "contents": "read", "metadata": "read"}
 WRITE = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+# GitHub refuses App writes to files under .github/workflows/ without this; it is requested
+# only for a pull request whose patch changes a workflow file.
+WRITE_WORKFLOWS = {**WRITE, "workflows": "write"}
 LIST = {"metadata": "read"}
 
 DEFAULT_MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -116,6 +119,10 @@ def _installation_info(body: dict[str, Any]) -> InstallationInfo:
         str(account.get("type", "")),
         raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None,
     )
+
+
+def _write_scope(workflows: bool) -> dict[str, str]:
+    return WRITE_WORKFLOWS if workflows else WRITE
 
 
 def host_allowed(url: str) -> bool:
@@ -354,32 +361,53 @@ class GitHubClient:
         )
 
     def create_tree(
-        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        base_tree: str,
+        entries: list[dict[str, Any]],
+        workflows: bool = False,
     ) -> str:
         body = self._post_json(
             f"{API}/repos/{_check_repo(full_name)}/git/trees",
-            self._repo_token(installation_id, full_name, WRITE),
+            self._repo_token(installation_id, full_name, _write_scope(workflows)),
             {"base_tree": base_tree, "tree": entries},
         )
         return str(body["sha"])
 
     def create_commit(
-        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        message: str,
+        tree: str,
+        parents: list[str],
+        workflows: bool = False,
     ) -> str:
         body = self._post_json(
             f"{API}/repos/{_check_repo(full_name)}/git/commits",
-            self._repo_token(installation_id, full_name, WRITE),
+            self._repo_token(installation_id, full_name, _write_scope(workflows)),
             {"message": message, "tree": tree, "parents": parents},
         )
         return str(body["sha"])
 
-    def create_ref(self, installation_id: int, full_name: str, *, branch: str, sha: str) -> None:
+    def create_ref(
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        branch: str,
+        sha: str,
+        workflows: bool = False,
+    ) -> None:
         """Create ``refs/heads/<branch>``. Only BuildFix's own ``buildfix/`` branches."""
         _check_bot_branch(branch)
         try:
             self._post_json(
                 f"{API}/repos/{_check_repo(full_name)}/git/refs",
-                self._repo_token(installation_id, full_name, WRITE),
+                self._repo_token(installation_id, full_name, _write_scope(workflows)),
                 {"ref": f"refs/heads/{branch}", "sha": sha},
             )
         except GitHubError as exc:
@@ -399,12 +427,20 @@ class GitHubClient:
         return str(body["object"]["sha"])
 
     def create_pull(
-        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str,
+        workflows: bool = False,
     ) -> PullInfo:
         _check_bot_branch(head)
         data = self._post_json(
             f"{API}/repos/{_check_repo(full_name)}/pulls",
-            self._repo_token(installation_id, full_name, WRITE),
+            self._repo_token(installation_id, full_name, _write_scope(workflows)),
             {
                 "title": title,
                 "head": head,

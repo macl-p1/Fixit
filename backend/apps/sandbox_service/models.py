@@ -70,6 +70,7 @@ class SandboxRun(models.Model):
     )  # relative to SHARED_WORKSPACE_DIR; deleted after use
     check_command = models.JSONField(default=list)
     install_commands = models.JSONField(default=list)
+    ci_env = models.JSONField(default=dict, blank=True)  # ci_env.py: plain workflow env
     phase = models.CharField(max_length=10, blank=True)  # setup | install | test
     install_ok = models.BooleanField(null=True)
     exit_code = models.IntegerField(null=True, blank=True)

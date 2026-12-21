@@ -99,6 +99,12 @@ def test_nothing_to_do() -> None:
         {"check": "pytest -q"},
         {"install": [["ok"], "bad"]},
         {"known_failures": "t.py::x"},
+        {"env": ["X=1"]},
+        {"env": {"PATH": "/evil"}},
+        {"env": {"LD_PRELOAD": "/tmp/x.so"}},
+        {"env": {"https_proxy": "http://evil:1"}},
+        {"env": {"X": "${{ secrets.Y }}"}},
+        {"env": {"X": 1}},
     ],
 )
 def test_malformed_claim(change: dict[str, Any]) -> None:
@@ -106,6 +112,15 @@ def test_malformed_claim(change: dict[str, Any]) -> None:
     with pytest.raises(ApiError) as info:
         client.claim()
     assert not info.value.transient
+
+
+def test_claim_env_is_parsed_and_defaults_to_empty() -> None:
+    client, _ = api(ok(CLAIM_BODY | {"env": {"INVOICE_CURRENCY": "EUR"}}))
+    claim = client.claim()
+    assert claim is not None and claim.env == {"INVOICE_CURRENCY": "EUR"}
+    client, _ = api(ok(CLAIM_BODY))
+    claim = client.claim()
+    assert claim is not None and claim.env == {}
 
 
 def test_missing_claim_field() -> None:

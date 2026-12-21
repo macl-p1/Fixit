@@ -48,12 +48,17 @@ def archive() -> bytes:
     return buf.getvalue()
 
 
-def job(check: list[str] | None = None, install: list[list[str]] | None = None) -> SandboxJob:
+def job(
+    check: list[str] | None = None,
+    install: list[list[str]] | None = None,
+    env: dict[str, str] | None = None,
+) -> SandboxJob:
     return SandboxJob(
         archive=archive(),
         check=check or ["pytest", "-q"],
         install=INSTALL if install is None else install,
         label="inv-1-attempt-1",
+        env=env or {},
     )
 
 
@@ -581,3 +586,36 @@ def test_a_run_under_the_slice_creates_its_container_there() -> None:
     limits = replace(LIMITS, cgroup_parent="buildfix-sandbox.slice")
     DockerExecutor(client=client, limits=limits).run(job())
     assert client.containers.created[0].options["cgroup_parent"] == "buildfix-sandbox.slice"
+
+
+# -- CI env pass-through (SPEC §3.6) ------------------------------------------------------------
+
+
+def test_ci_env_reaches_only_the_test_step_and_cannot_override_the_sandbox() -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(
+        job(env={"INVOICE_CURRENCY": "EUR", "FEATURE": "on"})
+    )
+    assert result.phase == "test"
+    execs = list(client.api.execs.values())
+    test = next(e for e in execs if "pytest" in e["cmd"])
+    env = test["kwargs"]["environment"]
+    assert env["INVOICE_CURRENCY"] == "EUR" and env["FEATURE"] == "on"
+    assert env["PATH"] == "/deps/venv/bin:/usr/local/bin:/usr/bin:/bin"
+    assert "HTTPS_PROXY" not in env
+    for other in execs:
+        if other is not test and "pytest" not in other["cmd"]:
+            assert "INVOICE_CURRENCY" not in (other["kwargs"].get("environment") or {})
+    assert "INVOICE_CURRENCY" not in client.containers.created[0].options["environment"]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"PATH": "/evil/bin"}, {"LD_PRELOAD": "/tmp/x.so"}, {"X": "${{ secrets.T }}"}],
+)
+def test_unsafe_ci_env_is_refused_before_anything_runs(env: dict[str, str]) -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job(env=env))
+    assert result.phase == "setup"
+    assert "environment not allowed" in result.error
+    assert client.containers.created == []

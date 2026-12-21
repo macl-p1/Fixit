@@ -8,7 +8,13 @@ import pytest
 from django.test import override_settings
 
 from apps.agent_service.llm.fake import FakeLLMClient
-from apps.agent_service.pull_requests import branch_name, build_body, neutralize_mentions
+from apps.agent_service.pull_requests import (
+    PullRequestError,
+    branch_name,
+    build_body,
+    neutralize_mentions,
+    open_pull_request,
+)
 from apps.agent_service.sandbox_dispatch import InlineSandbox
 from apps.github_integration.client import GitHubError
 from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
@@ -181,6 +187,44 @@ def test_missing_write_permission_fails_with_a_clear_reason(
     assert investigation.status == S.FAILED
     assert "write permission" in investigation.status_reason
     assert not PullRequest.objects.exists()
+
+
+def _entry(path: str) -> dict[str, Any]:
+    return {"path": path, "mode": "100644", "type": "blob", "content": "x\n"}
+
+
+def test_ordinary_patch_writes_without_the_workflows_permission(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    fix = ProposedFixFactory(investigation=investigation)
+    open_pull_request(investigation, fix, github, entries=[_entry("src/app.py")], body="b")
+    assert github.workflow_writes == set()
+
+
+def test_workflow_file_patch_writes_with_the_workflows_permission(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    fix = ProposedFixFactory(investigation=investigation)
+    entries = [_entry("src/app.py"), _entry(".github/workflows/ci.yml")]
+    open_pull_request(investigation, fix, github, entries=entries, body="b")
+    assert github.workflow_writes == {"create_tree", "create_commit", "create_ref", "create_pull"}
+    assert PullRequest.objects.filter(investigation=investigation).exists()
+
+
+def test_workflow_file_patch_refused_names_the_workflows_permission(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    github.write_error = GitHubError(
+        "GitHub API error 403 while POST /repos/acme/shop/git/trees: Resource not accessible by integration",
+        403,
+    )
+    fix = ProposedFixFactory(investigation=investigation)
+    with pytest.raises(PullRequestError) as excinfo:
+        open_pull_request(
+            investigation, fix, github, entries=[_entry(".github/workflows/ci.yml")], body="b"
+        )
+    assert "Workflows" in str(excinfo.value)
+    assert ".github/workflows/" in str(excinfo.value)
 
 
 # -- helpers -------------------------------------------------------------------------------------

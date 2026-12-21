@@ -123,12 +123,14 @@ def run(
     limits: SandboxLimits = LIMITS,  # type: ignore[no-untyped-def]
     install: list[list[str]] | None = None,
     check: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ):
     job = SandboxJob(
         archive=repo(files),
         check=check or ["python", "-m", "pytest", "-q"],
         install=VENV if install is None else install,
         label="it-" + str(time.time_ns()),
+        env=env or {},
     )
     result = DockerExecutor(client=client, limits=limits).run(job)
     leftovers = client.containers.list(all=True, filters={"label": f"buildfix.job={job.label}"})
@@ -200,6 +202,32 @@ def test_passing_and_failing_checks(docker_client) -> None:  # type: ignore[no-u
     bad = run(docker_client, {"test_b.py": "def test_b():\n    assert 1 + 1 == 3\n"})
     assert bad.exit_code == 1 and "assert (1 + 1) == 3" in bad.output
     assert bad.junit and bad.junit["failures"] == 1
+
+
+CI_ENV_TESTS = r"""
+import os
+
+def test_ci_env_is_visible():
+    assert os.environ["INVOICE_CURRENCY"] == "EUR"
+
+def test_sandbox_environment_is_unchanged():
+    assert os.environ["PATH"] == "/deps/venv/bin:/usr/local/bin:/usr/bin:/bin"
+    assert os.environ["HOME"] == "/tmp"
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "PIP_INDEX_URL", "LD_PRELOAD"):
+        assert name not in os.environ, name
+"""
+
+
+def test_ci_env_reaches_the_test_step_only(docker_client) -> None:  # type: ignore[no-untyped-def]
+    result = run(docker_client, {"test_env.py": CI_ENV_TESTS}, env={"INVOICE_CURRENCY": "EUR"})
+    assert result.error == "", result.error
+    assert result.exit_code == 0, result.output
+    assert result.junit == {"tests": 2, "failures": 0, "errors": 0, "skipped": 0}
+
+
+def test_unsafe_ci_env_never_reaches_docker(docker_client) -> None:  # type: ignore[no-untyped-def]
+    result = run(docker_client, {"test_env.py": CI_ENV_TESTS}, env={"LD_PRELOAD": "/tmp/x.so"})
+    assert result.phase == "setup" and "CI environment not allowed" in result.error
 
 
 def test_lint_check(docker_client) -> None:  # type: ignore[no-untyped-def]

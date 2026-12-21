@@ -123,6 +123,7 @@ def execute_pending_runs(
                 if run.kind == RunKind.PATCHED
                 else None
             ),
+            env=dict(run.ci_env or {}),
         )
         try:
             _save(run, executor.run(job))

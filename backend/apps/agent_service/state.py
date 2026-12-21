@@ -31,6 +31,7 @@ class AgentState(TypedDict, total=False):
     check_command: list[str]
     sandbox_runs: dict[str, int]
     sandbox_installs: dict[str, list[list[str]]]
+    sandbox_envs: dict[str, dict[str, str]]  # CI env pass-through per run kind (ci_env.py)
     # outcome
     validated: bool
     pull_request_url: str

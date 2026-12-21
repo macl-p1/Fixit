@@ -274,3 +274,28 @@ def test_token_scopes_never_include_other_repositories(
     client.get_workflow_run(77, REPO, 9)
     client.get_workflow_run(77, "acme/other", 9)
     assert [b["repositories"] for b in _token_requests(mock)] == [["shop"], ["other"]]
+
+
+def test_workflow_file_writes_also_get_the_workflows_permission(
+    client: GitHubClient, mock: respx.MockRouter
+) -> None:
+    """GitHub refuses App writes under .github/workflows/ without `workflows: write`; that
+    scope is requested only for those writes, never for ordinary ones."""
+    mock.post(f"{API}/repos/{REPO}/git/refs").respond(201, json={"ref": "refs/heads/buildfix/1-a"})
+    client.create_ref(77, REPO, branch="buildfix/1-abc", sha="a" * 40)
+    client.create_ref(77, REPO, branch="buildfix/1-abd", sha="a" * 40, workflows=True)
+    bodies = _token_requests(mock)
+    assert bodies[0]["permissions"] == {
+        "contents": "write",
+        "metadata": "read",
+        "pull_requests": "write",
+    }
+    assert bodies[1] == {
+        "repositories": ["shop"],
+        "permissions": {
+            "contents": "write",
+            "metadata": "read",
+            "pull_requests": "write",
+            "workflows": "write",
+        },
+    }

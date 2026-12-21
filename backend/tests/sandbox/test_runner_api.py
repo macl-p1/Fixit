@@ -38,6 +38,7 @@ CLAIM_FIELDS = {
     "check",
     "install",
     "known_failures",
+    "env",
     "archive_url",
     "archive_sha256",
     "archive_size_bytes",
@@ -213,6 +214,7 @@ class TestClaim:
         assert body["check"] == ["pytest", "-q"]
         assert body["install"] == [["pip", "install", "-e", "."]]
         assert body["known_failures"] is None
+        assert body["env"] == {}
         inv = run.investigation
         assert body["label"] == f"inv-{inv.pk}-run-{inv.run_number}-attempt-1-baseline"
         data = (tmp_path / "shared" / run.archive).read_bytes()

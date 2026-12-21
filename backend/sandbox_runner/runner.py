@@ -135,6 +135,7 @@ class Runner:
             install=claim.install,
             label=claim.label,
             known_failures=claim.known_failures,
+            env=claim.env,
         )
         try:
             return self.executor.run(job)

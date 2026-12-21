@@ -911,3 +911,31 @@ LLM client (OpenAI), log redaction and parsing, typed agent state, read-only rep
 
 ### Next: Phase 1
 Organizations and membership, org-scoped permissions, the remaining data models, the status state machine, and the auth API.
+
+## Fix: pull requests for patches that change workflow files (2026-12-22)
+
+Investigation 2's retries were validated but failed at the PR step with "The GitHub App lacks write permission…". The App did have Contents and Pull requests write. The real cause: the patch also changed `.github/workflows/ci.yml`, and GitHub refuses App writes to workflow files (`POST /git/trees`, "Resource not accessible by integration") unless the App has the **Workflows** permission. BuildFix never asked for it.
+
+The owner chose to grant Workflows rather than block CI edits.
+
+- `client.py`: `WRITE_WORKFLOWS` (WRITE + `workflows: write`). `create_tree`, `create_commit`, `create_ref` and `create_pull` take `workflows=False`; only when it is true does the write token include the scope.
+- `pull_requests.open_pull_request`: sets `workflows` when any changed path is under `.github/workflows/`. A 403 on such a patch now names the Workflows permission instead of blaming Contents and Pull requests.
+- The protocol (`nodes/base.py`), the eval stub and the test fake accept the argument.
+- Tests: 4 new (token scope with and without workflows; PR writes with and without; accurate 403 message). Backend 1356 passed, 29 skipped on SQLite; ruff and mypy clean.
+- SPEC §2 and the least-privilege note list the new permission and when it is used.
+- Owner action: add "Workflows: Read and write" to the GitHub App and accept it on the installation.
+
+## Feature: CI env pass-through to the sandbox (2026-12-22)
+
+Why: investigation 2 kept failing because its fix was in CI configuration (`INVOICE_CURRENCY: EUR` in `ci.yml`), and the sandbox, which starts with an empty environment and never runs the workflow file, couldn't see it. The owner chose to pass the workflow's plain `env:` values into the test step.
+
+What was built:
+- `apps/sandbox_service/ci_env.py`: `ci_environment(root, workflow_name)` reads the failing workflow (matched by `name:` or path, exactly one match) with a YAML loader that refuses aliases and custom tags; it skips symlinks and files over 256 KB. It keeps workflow-level `env:` plus the job's `env:` when there is exactly one job.
+- `apps/sandbox_service/env_policy.py` (standard library only): `check_env`, the strict filter. It refuses `${{ }}` expressions, non-strings, values over 4096 characters or with NUL, bad names, and names that affect Python, pip, uv, the shell, git, TLS, Docker or proxies, or that GitHub/BuildFix reserve. At most 50 variables.
+- `SandboxRun.ci_env` (migration `0004_sandbox_run_ci_env`), set by the validate node from each side of the patch (baseline: original workflow; patched: patched workflow).
+- The job claim carries `env`. The runner (`sandbox_runner/api.py`) rejects a claim with unsafe env. The executor checks again, refuses the job before creating a container, and applies the env only to the test step and its re-runs, with its own `ENVIRONMENT` on top.
+- Dependency: `pyyaml>=6.0` declared directly. It was already installed via drf-spectacular and langchain, so nothing new was downloaded (`uv lock --offline`).
+
+Tests: 53 parser/filter tests, 4 executor tests, 7 runner claim tests, 1 runner forwarding test, 2 end-to-end validation tests (each run inline and through the job API), and 2 real-Docker tests: env visible to the test, `PATH`/`HOME`/proxy/`LD_PRELOAD` unchanged, unsafe env never reaches Docker. Backend 1431 passed, 25 skipped on PostgreSQL 16; 1427 passed, 29 skipped on SQLite. Docker 21/21 under runc and under runsc. ruff, mypy, migration check clean; OpenAPI unchanged.
+
+Limits: step-level env, `$GITHUB_ENV`, matrices and multi-job workflows' job env are not replicated. A PR that edits a workflow file still needs the App's Workflows permission.

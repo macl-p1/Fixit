@@ -57,6 +57,7 @@ class FakeGitHub:
     pulls: dict[str, PullInfo] = field(default_factory=dict)
     pull_bodies: dict[str, dict[str, str]] = field(default_factory=dict)
     write_error: GitHubError | None = None
+    workflow_writes: set[str] = field(default_factory=set)
 
     def get_repo_installation(self, full_name: str) -> InstallationInfo:
         self.calls["get_repo_installation"] += 1
@@ -86,8 +87,10 @@ class FakeGitHub:
 
     # -- Phase 4: Git Data and pull requests --------------------------------------------------
 
-    def _write(self, name: str) -> None:
+    def _write(self, name: str, workflows: bool = False) -> None:
         self.calls[name] += 1
+        if workflows:
+            self.workflow_writes.add(name)
         if self.write_error is not None:
             raise self.write_error
 
@@ -96,9 +99,15 @@ class FakeGitHub:
         return self.commits.get(sha) or CommitInfo(sha, "basetree", [])
 
     def create_tree(
-        self, installation_id: int, full_name: str, *, base_tree: str, entries: list[dict[str, Any]]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        base_tree: str,
+        entries: list[dict[str, Any]],
+        workflows: bool = False,
     ) -> str:
-        self._write("create_tree")
+        self._write("create_tree", workflows)
         sha = hashlib.sha1(  # noqa: S324 - content address, like git
             json.dumps([base_tree, entries], sort_keys=True).encode()
         ).hexdigest()
@@ -106,15 +115,30 @@ class FakeGitHub:
         return sha
 
     def create_commit(
-        self, installation_id: int, full_name: str, *, message: str, tree: str, parents: list[str]
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        message: str,
+        tree: str,
+        parents: list[str],
+        workflows: bool = False,
     ) -> str:
-        self._write("create_commit")
+        self._write("create_commit", workflows)
         sha = f"{len(self.commits) + 1:040x}"
         self.commits[sha] = CommitInfo(sha, tree, list(parents))
         return sha
 
-    def create_ref(self, installation_id: int, full_name: str, *, branch: str, sha: str) -> None:
-        self._write("create_ref")
+    def create_ref(
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        branch: str,
+        sha: str,
+        workflows: bool = False,
+    ) -> None:
+        self._write("create_ref", workflows)
         if branch in self.refs:
             raise RefExists("GitHub API error 422: Reference already exists", 422)
         self.refs[branch] = sha
@@ -124,9 +148,17 @@ class FakeGitHub:
         return self.refs.get(branch)
 
     def create_pull(
-        self, installation_id: int, full_name: str, *, title: str, head: str, base: str, body: str
+        self,
+        installation_id: int,
+        full_name: str,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str,
+        workflows: bool = False,
     ) -> PullInfo:
-        self._write("create_pull")
+        self._write("create_pull", workflows)
         number = len(self.pulls) + 1
         pr = PullInfo(number, f"https://github.com/{full_name}/pull/{number}")
         self.pulls[head] = pr

@@ -243,6 +243,7 @@ def claim_next(
                 "known_failures": (
                     baseline_failures(inv_id, run_number) if run.kind == RunKind.PATCHED else None
                 ),
+                "env": dict(run.ci_env or {}),
                 # Minted only now, for this run's archive and this lease. Never logged.
                 "archive_url": storage.download_url(run.archive, info, run=run, base_url=base_url),
                 "archive_sha256": info.sha256,

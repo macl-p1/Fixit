@@ -250,10 +250,16 @@ def open_pull_request(
     full_name = repo.full_name
     branch = branch_name(investigation)
     base_branch = investigation.branch or repo.default_branch
+    # GitHub requires the App's Workflows permission to write files under .github/workflows/.
+    workflows = any(str(e["path"]).startswith(".github/workflows/") for e in entries)
     try:
         base = github.get_commit(installation_id, full_name, investigation.commit_sha)
         tree = github.create_tree(
-            installation_id, full_name, base_tree=base.tree_sha, entries=entries
+            installation_id,
+            full_name,
+            base_tree=base.tree_sha,
+            entries=entries,
+            workflows=workflows,
         )
         message = (
             f"{title(investigation)}\n\n"
@@ -261,10 +267,17 @@ def open_pull_request(
             f"{investigation.workflow_run_id}. Review before merging."
         )
         commit = github.create_commit(
-            installation_id, full_name, message=message, tree=tree, parents=[base.sha]
+            installation_id,
+            full_name,
+            message=message,
+            tree=tree,
+            parents=[base.sha],
+            workflows=workflows,
         )
         try:
-            github.create_ref(installation_id, full_name, branch=branch, sha=commit)
+            github.create_ref(
+                installation_id, full_name, branch=branch, sha=commit, workflows=workflows
+            )
         except RefExists:
             current = github.get_ref_sha(installation_id, full_name, branch)
             found = github.get_commit(installation_id, full_name, current) if current else None
@@ -279,10 +292,18 @@ def open_pull_request(
             head=branch,
             base=base_branch,
             body=body,
+            workflows=workflows,
         )
     except PullRequestError:
         raise
     except GitHubError as exc:
+        if exc.status == 403 and workflows:
+            raise PullRequestError(
+                "GitHub refused to write this patch: it changes files under .github/workflows/, "
+                "which needs the GitHub App's Workflows permission (read & write), accepted "
+                "on the installation.",
+                403,
+            ) from exc
         if exc.status == 403:
             raise PullRequestError(
                 "The GitHub App lacks write permission on this repository "

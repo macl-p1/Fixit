@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from apps.sandbox_service.env_policy import EnvRejected, check_env
+
 MAX_RESPONSE_BYTES = 1_000_000
 _LABEL = re.compile(r"^inv-\d+-run-\d+-attempt-\d+-(baseline|patched)$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -81,6 +83,7 @@ class Claim:
     archive_sha256: str
     archive_size_bytes: int
     lease_expires_at: str = ""
+    env: dict[str, str] = field(default_factory=dict)
 
 
 def _str_list(value: Any) -> bool:
@@ -111,6 +114,10 @@ def parse_claim(data: Any) -> Claim:
         raise bad("install")
     if known is not None and not _str_list(known):
         raise bad("known_failures")
+    try:
+        env = check_env(data.get("env", {}))
+    except EnvRejected:
+        raise bad("env") from None
     sha, size = data.get("archive_sha256"), data.get("archive_size_bytes")
     if not isinstance(sha, str) or not _SHA256.match(sha):
         raise bad("archive_sha256")
@@ -128,6 +135,7 @@ def parse_claim(data: Any) -> Claim:
         archive_sha256=sha,
         archive_size_bytes=size,
         lease_expires_at=expires if isinstance(expires, str) else "",
+        env=env,
     )
 
 

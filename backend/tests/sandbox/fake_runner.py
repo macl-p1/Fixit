@@ -71,6 +71,7 @@ class FakeRunner:
             install=claim["install"],
             label=claim["label"],
             known_failures=claim["known_failures"],
+            env=claim["env"],
         )
         result = self.executor.run(job)
         posted = self.client.post(

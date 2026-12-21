@@ -511,3 +511,63 @@ def test_potentially_flaky_new_failure_never_opens_a_pr(
     fixes = ProposedFix.objects.filter(investigation=investigation)
     assert {f.validation_status for f in fixes} == {ValidationStatus.INCONCLUSIVE}
     assert all(f.validation_report["potentially_flaky"] == [NEW] for f in fixes)
+
+
+# -- CI env pass-through (SPEC §3.6) --------------------------------------------------------------
+
+CI_WORKFLOW = (
+    "name: CI\non: push\nenv:\n  INVOICE_CURRENCY: USD\n  TOKEN: ${{ secrets.T }}\n"
+    "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps: []\n"
+)
+CI_ENV_PATCH = GOOD.patch + (
+    "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n"
+    "@@ -3,3 +3,3 @@\n env:\n-  INVOICE_CURRENCY: USD\n+  INVOICE_CURRENCY: EUR\n"
+    "   TOKEN: ${{ secrets.T }}\n"
+)
+
+
+def test_ci_env_reaches_the_sandbox_from_each_side_of_the_patch(
+    investigation: Investigation,
+) -> None:
+    """The baseline gets the original workflow's env, the patched run the patched workflow's,
+    so a fix made in CI config is validated; expressions (secrets) never get through."""
+    github = FakeGitHub(
+        logs={2: LOG},
+        tarball=make_tarball({**SHOP_REPO, ".github/workflows/ci.yml": CI_WORKFLOW}),
+    )
+    root = ROOT.model_copy(
+        update={"affected_files": ["src/shop/cart.py", ".github/workflows/ci.yml"]}
+    )
+    patch = GOOD.model_copy(
+        update={
+            "patch": CI_ENV_PATCH,
+            "files_changed": ["src/shop/cart.py", ".github/workflows/ci.yml"],
+        }
+    )
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, root, patch]),
+        github,
+        InlineSandbox(executor),
+    )
+    envs = {job.label.rsplit("-", 1)[-1]: job.env for job in executor.jobs}
+    assert envs == {"baseline": {"INVOICE_CURRENCY": "USD"}, "patched": {"INVOICE_CURRENCY": "EUR"}}
+    stored = {r.kind: r.ci_env for r in SandboxRun.objects.filter(investigation=investigation)}
+    assert stored == {
+        RunKind.BASELINE: {"INVOICE_CURRENCY": "USD"},
+        RunKind.PATCHED: {"INVOICE_CURRENCY": "EUR"},
+    }
+
+
+def test_repo_without_workflow_env_gives_the_sandbox_none(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    assert [job.env for job in executor.jobs] == [{}, {}]
