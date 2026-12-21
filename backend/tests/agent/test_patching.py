@@ -294,3 +294,103 @@ def test_report_forging_and_collection_suppression_are_rejected(patch: str, reas
 def test_ordinary_config_and_fixture_changes_are_allowed(patch: str) -> None:
     result = check_patch_rules(patch)
     assert result.ok, result.reason
+
+
+# Two files, no "diff --git" lines between them: the format the model writes (seen in the real
+# check on 2026-12-21, where every two-file patch failed `git apply --check --recount`).
+TWO_FILES = GOOD_PATCH + (
+    "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# shop\n+# shop (fixed)\n"
+)
+
+
+def test_multi_file_patch_without_diff_git_lines_passes_the_check(ws: Workspace) -> None:
+    result = git_apply_check(ws, TWO_FILES)
+    assert result.ok, result.reason
+
+
+def test_multi_file_patch_with_sloppy_counts_passes_the_check(ws: Workspace) -> None:
+    sloppy = TWO_FILES.replace("@@ -1,2 +1,2 @@", "@@ -1,9 +1,7 @@").replace(
+        "@@ -1 +1 @@", "@@ -1,4 +1,4 @@"
+    )
+    result = git_apply_check(ws, sloppy)
+    assert result.ok, result.reason
+
+
+def test_multi_file_patch_applies_for_real(ws: Workspace, tmp_path: Path) -> None:
+    import shutil
+
+    from apps.agent_service.patching import git_apply, normalize_patch
+
+    copy = tmp_path / "copy"
+    shutil.copytree(ws.root, copy)
+    assert check_patch(ws, normalize_patch(TWO_FILES)).ok
+    assert git_apply(copy, normalize_patch(TWO_FILES)).ok
+    assert (copy / "README.md").read_text() == "# shop (fixed)\n"
+    assert "return sum(items)\n" in (copy / "src/shop/cart.py").read_text()
+
+
+def test_a_second_file_that_does_not_match_still_fails(ws: Workspace) -> None:
+    stale = TWO_FILES.replace("-# shop\n", "-# not the readme\n")
+    result = git_apply_check(ws, stale)
+    assert not result.ok and "README.md" in result.reason
+
+
+def test_separators_handle_new_files_and_existing_headers(ws: Workspace) -> None:
+    from apps.agent_service.patching import with_file_separators
+
+    new_file = GOOD_PATCH + "--- /dev/null\n+++ b/src/shop/tax.py\n@@ -0,0 +1 @@\n+RATE = 0\n"
+    assert with_file_separators(new_file).count("diff --git ") == 2
+    assert "diff --git a/src/shop/tax.py b/src/shop/tax.py" in with_file_separators(new_file)
+    assert git_apply_check(ws, new_file).ok
+    deleting = GOOD_PATCH + "--- a/README.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-# shop\n"
+    assert git_apply_check(ws, deleting).ok
+    already = "diff --git a/src/shop/cart.py b/src/shop/cart.py\n" + GOOD_PATCH
+    assert with_file_separators(already).count("diff --git ") == 1
+
+
+def test_full_git_headers_are_left_alone(ws: Workspace) -> None:
+    from apps.agent_service.patching import with_file_separators
+
+    git_style = (
+        "diff --git a/src/shop/cart.py b/src/shop/cart.py\n"
+        "index 1111111..2222222 100644\n"
+        + GOOD_PATCH
+        + "diff --git a/src/shop/tax.py b/src/shop/tax.py\n"
+        "new file mode 100644\n"
+        "index 0000000..3333333\n"
+        "--- /dev/null\n+++ b/src/shop/tax.py\n@@ -0,0 +1 @@\n+RATE = 0\n"
+    )
+    assert with_file_separators(git_style) == git_style
+    assert git_apply_check(ws, git_style).ok
+
+
+def test_hunk_lines_that_look_like_file_headers_stay_hunk_lines(tmp_path: Path) -> None:
+    """A removed "-- note" (SQL comment) followed by an added "++ counter" line reads as
+    "--- note" / "+++ counter": inside a hunk that's content, not a new file."""
+    import shutil
+
+    from apps.agent_service.patching import git_apply, normalize_patch, with_file_separators
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "db.sql").write_text("-- note\nselect 1;\n")
+    patch = "--- a/db.sql\n+++ b/db.sql\n@@ -1,2 +1,2 @@\n--- note\n+++ counter\n select 1;\n"
+    assert with_file_separators(patch).count("diff --git ") == 1
+    assert git_apply_check(Workspace(root), patch).ok
+    # the rules and normalization see one file and the right counts too
+    rules = check_patch_rules(patch)
+    assert rules.ok and rules.files == ["db.sql"] and (rules.added, rules.removed) == (1, 1)
+    sloppy = patch.replace("@@ -1,2 +1,2 @@", "@@ -1,9 +1,9 @@")
+    assert "@@ -1,2 +1,2 @@" in normalize_patch(sloppy)
+    copy = tmp_path / "copy"
+    shutil.copytree(root, copy)
+    assert git_apply(copy, normalize_patch(sloppy)).ok
+    assert (copy / "db.sql").read_text() == "++ counter\nselect 1;\n"
+
+
+def test_renames_are_rejected() -> None:
+    """The PR commit is built from the +++ paths, so a rename would leave the old file in the
+    PR while the sandbox validated a tree without it."""
+    patch = "--- a/old_name.py\n+++ b/new_name.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    result = check_patch_rules(patch)
+    assert not result.ok and "rename" in result.reason

@@ -51,6 +51,19 @@ _SECRET_NAMES = re.compile(
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
 
 
+def is_file_header(lines: list[str], i: int) -> bool:
+    """A file header is ``--- old`` then ``+++ new`` then a ``@@`` hunk header. Hunk content
+    never starts with ``@@``, so a removed ``-- x`` line followed by an added ``++ y`` line
+    (``--- x`` / ``+++ y`` in the diff) is never mistaken for a new file, whatever the hunk
+    counts say."""
+    return (
+        lines[i].startswith("--- ")
+        and i + 2 < len(lines)
+        and lines[i + 1].startswith("+++ ")
+        and lines[i + 2].startswith("@@")
+    )
+
+
 def normalize_patch(patch: str) -> str:
     """Return the diff with correct hunk line counts and a trailing newline.
 
@@ -70,7 +83,7 @@ def normalize_patch(patch: str) -> str:
         body: list[str] = []
         i += 1
         while i < len(lines) and not (
-            _HUNK.match(lines[i]) or lines[i].startswith(("--- ", "diff --git "))
+            _HUNK.match(lines[i]) or lines[i].startswith("diff --git ") or is_file_header(lines, i)
         ):
             line = lines[i]
             body.append(" " if line == "" else line)
@@ -109,7 +122,7 @@ def trim_eof_context(workspace: Workspace, patch: str) -> str:
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.startswith("--- "):
+        if is_file_header(lines, i):
             current = _strip_prefix(line[4:].split("\t")[0])
         header = _HUNK.match(line)
         if not header:
@@ -119,7 +132,7 @@ def trim_eof_context(workspace: Workspace, patch: str) -> str:
         body: list[str] = []
         i += 1
         while i < len(lines) and not (
-            _HUNK.match(lines[i]) or lines[i].startswith(("--- ", "diff --git "))
+            _HUNK.match(lines[i]) or lines[i].startswith("diff --git ") or is_file_header(lines, i)
         ):
             body.append(lines[i])
             i += 1
@@ -179,12 +192,18 @@ def check_patch_rules(
     old_path: str | None = None
     current = ""
     in_hunk = False
-    for line in patch.splitlines():
-        if line.startswith("--- "):
+    patch_lines = patch.splitlines()
+    headers = {i for i in range(len(patch_lines)) if is_file_header(patch_lines, i)}
+    for index, line in enumerate(patch_lines):
+        if index in headers:
             old_path = _strip_prefix(line[4:])
             in_hunk = False
-        elif line.startswith("+++ "):
+        elif index - 1 in headers:  # the +++ line of a file header
             new_path = _strip_prefix(line[4:])
+            if old_path and new_path and old_path != new_path:
+                return PatchCheck(
+                    False, f"renames are not supported (rename {old_path} to {new_path})"
+                )
             path = new_path or old_path
             current = path or ""
             if path and path not in files:
@@ -261,12 +280,67 @@ def _fail(result: PatchCheck, reason: str) -> PatchCheck:
     return result
 
 
+_EXTENDED_HEADER = (
+    "index ",
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "similarity index ",
+    "dissimilarity index ",
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+)
+
+
+def _has_git_header(lines: list[str]) -> bool:
+    """Whether the file header about to be added already follows a ``diff --git`` line
+    (possibly with git's extended header lines, like ``index``, in between)."""
+    for line in reversed(lines):
+        if line.startswith("diff --git "):
+            return True
+        if not line.startswith(_EXTENDED_HEADER):
+            return False
+    return False
+
+
+def with_file_separators(patch: str) -> str:
+    """Put a ``diff --git`` line before every file header that lacks one.
+
+    ``git apply --recount`` ends a hunk only at the next ``@@`` or ``diff `` line, so in a
+    multi-file patch written without ``diff --git`` lines (as models write them) the next
+    file's ``--- a/...`` header would be counted as a removed line and the hunk would no
+    longer match. File headers are found with ``is_file_header``.
+    """
+    lines = patch.splitlines()
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        is_header = is_file_header(lines, i) and not _has_git_header(out)
+        if is_header:
+            old_path = _strip_prefix(line[4:])
+            new_path = _strip_prefix(lines[i + 1][4:])
+            a = old_path or new_path
+            b = new_path or old_path
+            if a and b:
+                out.append(f"diff --git a/{a} b/{b}")
+                # with a diff --git line, git needs these to create or delete a file
+                if old_path is None:
+                    out.append("new file mode 100644")
+                elif new_path is None:
+                    out.append("deleted file mode 100644")
+        out.append(line)
+    return "\n".join(out) + ("\n" if patch.endswith("\n") or out else "")
+
+
 def _git_apply(root: Path, patch: str, *args: str) -> PatchCheck:
     git = shutil.which("git")
     if git is None:
         return PatchCheck(False, "git is not installed on this worker")
     with tempfile.TemporaryDirectory(prefix="buildfix-git-") as scratch:
         patch_file = Path(scratch) / "fix.patch"
+        patch = with_file_separators(patch)
         patch_file.write_text(patch if patch.endswith("\n") else patch + "\n")
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
