@@ -1,0 +1,15 @@
+# BuildFix sandbox host (Phase 6.3 S7): every sandbox container runs under this slice
+# (SANDBOX_CGROUP_PARENT=buildfix-sandbox.slice), so all runs together stay below these caps
+# and the runner, proxy, dockerd and the agents always keep headroom. Rendered by setup.sh.
+[Unit]
+Description=BuildFix sandbox runs
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+CPUQuota=@SLICE_CPU_QUOTA@
+MemoryAccounting=yes
+MemoryMax=@SLICE_MEMORY_MAX@
+MemorySwapMax=0
+TasksAccounting=yes
+TasksMax=4096

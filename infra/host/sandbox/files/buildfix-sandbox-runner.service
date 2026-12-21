@@ -1,0 +1,17 @@
+# BuildFix sandbox runner + egress proxy (Phase 6.3 S7). Won't start without the firewall unit.
+[Unit]
+Description=BuildFix sandbox runner (pulls jobs from the app's job API; runs them under gVisor)
+After=network-online.target docker.service buildfix-sandbox-firewall.service
+Wants=network-online.target
+Requires=docker.service buildfix-sandbox-firewall.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/buildfix-sandbox-runner-up
+ExecStop=/usr/bin/docker compose -p buildfix-sandbox -f /opt/buildfix/docker-compose.sandbox.yml --env-file /etc/buildfix/compose.env down --timeout 60
+Restart=always
+RestartSec=15
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

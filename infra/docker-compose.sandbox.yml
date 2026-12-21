@@ -1,0 +1,96 @@
+# Sandbox host stack (Phase 6.3 S7): the dedicated gVisor host runs ONLY these two services.
+# Started by buildfix-sandbox-runner.service (infra/host/sandbox/files/buildfix-sandbox-runner-up),
+# which pulls every image by digest and renders the two env files below. Nothing here is secret:
+# the runner key comes from /etc/buildfix/runner.env (root, 0600, read from SSM at start).
+# No database, Redis, Celery, OpenAI, GitHub or Django secrets exist on this host.
+name: buildfix-sandbox
+
+networks:
+  # The runner's own bridge: HTTPS out to the app and S3 only (the host firewall drops the VPC,
+  # private ranges, instance metadata and the host itself). Nothing else is attached to it.
+  runner: {}
+  # Same as the dev stack: sandbox containers join only this network, and only while
+  # dependencies install. `internal` + isolated gateway; its one other member is the proxy.
+  sandbox:
+    name: buildfix-sandbox
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    labels:
+      buildfix.sandbox: "1"
+  sandbox-egress:
+    name: buildfix-sandbox-egress
+    labels:
+      buildfix.sandbox: "1"
+
+x-logging: &logging
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION:?}
+    awslogs-group: ${LOG_GROUP:?}
+    awslogs-create-group: "false"
+    tag: "{{.Name}}"
+
+services:
+  # The sandbox network's only way out: HTTPS CONNECT to pypi.org / files.pythonhosted.org.
+  sandbox-proxy:
+    image: ${PROXY_IMAGE:?}
+    networks:
+      sandbox:
+        aliases: [sandbox-proxy]
+      sandbox-egress: {}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65534:65534"
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+    logging: *logging
+
+  # The only service with the Docker socket (root on this host). Its environment holds its runner
+  # key and sandbox limits only; it refuses to start with anything else secret in it.
+  sandbox-runner:
+    image: ${RUNNER_IMAGE:?}
+    command: ["python", "-m", "sandbox_runner"]
+    env_file:
+      - path: /etc/buildfix/runner.env
+        required: true
+    user: "10001:10001"
+    group_add:
+      - "${DOCKER_GID:?}"
+    environment:
+      DJANGO_SETTINGS_MODULE: sandbox_runner.settings
+      BUILDFIX_API_URL: ${API_URL:?}
+      BUILDFIX_ARCHIVE_ORIGINS: ${ARCHIVE_ORIGINS:?}
+      BUILDFIX_RUNNER_CONCURRENCY: ${RUNNER_CONCURRENCY:-1}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:?}
+      SANDBOX_RUNTIME: runsc
+      SANDBOX_REQUIRED_RUNTIME: runsc
+      SANDBOX_CGROUP_PARENT: buildfix-sandbox.slice
+      SANDBOX_NETWORK: buildfix-sandbox
+      SANDBOX_PROXY: sandbox-proxy:3128
+      SANDBOX_CPUS: "2"
+      SANDBOX_MEMORY: 2g
+      SANDBOX_PIDS: "256"
+      SANDBOX_WORK_SIZE: 1g
+      SANDBOX_DEPS_SIZE: 2g
+      SANDBOX_INSTALL_TIMEOUT: "240"
+      SANDBOX_TEST_TIMEOUT: "180"
+    networks: [runner]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging: *logging
+    depends_on:
+      sandbox-proxy:
+        condition: service_started

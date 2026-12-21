@@ -4,6 +4,7 @@ import io
 import tarfile
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -11,6 +12,7 @@ from apps.sandbox_service.executor import (
     DockerExecutor,
     SandboxJob,
     SandboxLimits,
+    SandboxUnavailable,
     container_options,
 )
 from apps.sandbox_service.junit import ReportStatus
@@ -538,3 +540,44 @@ def job_with(known: list[str]) -> SandboxJob:
     base = job()
     base.known_failures = known
     return base
+
+
+# --- Phase 6.3 S7: host cgroup slice ---------------------------------------------------------
+
+
+def test_no_cgroup_parent_by_default() -> None:
+    assert "cgroup_parent" not in container_options(LIMITS, labels={})
+
+
+def test_cgroup_parent_puts_runs_under_the_host_slice() -> None:
+    limits = replace(LIMITS, cgroup_parent="buildfix-sandbox.slice")
+    assert container_options(limits, labels={})["cgroup_parent"] == "buildfix-sandbox.slice"
+
+
+@pytest.mark.parametrize(
+    "bad", ["../escape.slice", "/sys/fs/cgroup", "buildfix-sandbox", "a b.slice", "-.slice"]
+)
+def test_a_malformed_cgroup_parent_is_refused(bad: str) -> None:
+    with pytest.raises(SandboxUnavailable, match="cgroup"):
+        container_options(replace(LIMITS, cgroup_parent=bad), labels={})
+
+
+def test_cgroup_parent_comes_from_settings(settings: Any) -> None:
+    settings.SANDBOX_CGROUP_PARENT = "buildfix-sandbox.slice"
+    assert SandboxLimits.from_settings().cgroup_parent == "buildfix-sandbox.slice"
+
+
+def test_a_run_with_a_malformed_cgroup_parent_is_refused_before_any_container() -> None:
+    client = FakeClient()
+    limits = replace(LIMITS, cgroup_parent="../escape.slice")
+    result = DockerExecutor(client=client, limits=limits).run(job())
+    assert result.phase == "setup" and "sandbox unavailable" in result.error
+    assert "cgroup" in result.error
+    assert client.containers.created == []
+
+
+def test_a_run_under_the_slice_creates_its_container_there() -> None:
+    client = FakeClient(junit=JUNIT)
+    limits = replace(LIMITS, cgroup_parent="buildfix-sandbox.slice")
+    DockerExecutor(client=client, limits=limits).run(job())
+    assert client.containers.created[0].options["cgroup_parent"] == "buildfix-sandbox.slice"

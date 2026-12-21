@@ -665,7 +665,8 @@ Each task lists its **objective**, **steps**, **acceptance criteria**, **securit
   - [x] S3 storage hand-off: signed URLs (local) / version-pinned presigned GETs (S3), verified runner download (2026-12-21)
   - [x] S4 sandbox-runner: standalone process, env allowlist, heartbeat/retry/backoff, startup sweep, verified downloads (2026-12-21)
   - [x] S5 dev cut-over: Compose runs sandbox-runner; Celery `sandbox` queue, `sandbox-worker` and its DB role retired (2026-12-21)
-  - [ ] S7–S9 host, AWS, real-host tests
+  - [x] S7 host bootstrap, local half: `infra/host/sandbox/setup.sh`, firewall, slice, sweep, runner unit, `infra/docker-compose.sandbox.yml`, `make sandbox-host-check` suite (2026-12-21); running it on the real host is part of S9
+  - [ ] S8–S9 AWS infrastructure, real-host acceptance
 
 #### 6.4 GitHub App and webhook security
 - **Objective:** A production GitHub App with least privilege, webhooks that can't be forged, replayed or used to flood us, and installations limited to accounts we allow.

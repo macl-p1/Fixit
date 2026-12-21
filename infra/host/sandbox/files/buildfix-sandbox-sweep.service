@@ -1,0 +1,8 @@
+[Unit]
+Description=BuildFix sandbox cleanup (stale sandbox containers, dangling images)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/buildfix-sandbox-sweep 30

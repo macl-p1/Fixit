@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# BuildFix sandbox host firewall (Phase 6.3 S7). Installed as /usr/local/sbin/buildfix-sandbox-firewall
+# and run by buildfix-sandbox-firewall.service after every Docker (re)start.
+#
+# Containers on any Docker bridge may not reach:
+#   - the host itself (INPUT), including services listening on 0.0.0.0;
+#   - instance metadata, link-local, RFC 1918, CGNAT, loopback, multicast/reserved, the VPC CIDR;
+#   - anything over IPv6.
+# The only exceptions: DNS to the configured resolvers, and bridge-to-bridge traffic, which
+# Docker's own rules still decide (the sandbox network is `internal`: no route anywhere).
+# Rules only ever RETURN or DROP; nothing here ACCEPTs.
+#
+# Idempotent: it owns the chains BUILDFIX-FWD / BUILDFIX-IN, flushes and refills them, and
+# jumps to them once from DOCKER-USER and INPUT. Fails (non-zero) if DOCKER-USER is missing,
+# which keeps buildfix-sandbox-runner.service from starting (it Requires this unit).
+#
+# Usage: buildfix-sandbox-firewall [--config FILE] [--print]
+#   --print  write the iptables commands instead of running them (tests, review)
+set -euo pipefail
+
+CONFIG=/etc/buildfix/firewall.env
+PRINT=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) CONFIG="$2"; shift 2 ;;
+    --print) PRINT=1; shift ;;
+    *) echo "usage: $0 [--config FILE] [--print]" >&2; exit 2 ;;
+  esac
+done
+
+value() { # value NAME: the NAME=value line from $CONFIG (parsed, never sourced)
+  sed -n "s/^$1=//p" "$CONFIG" | tail -n 1
+}
+
+VPC_CIDR=$(value VPC_CIDR)
+DNS_SERVERS=$(value DNS_SERVERS)
+CIDR_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+IP_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+if ! [[ "$VPC_CIDR" =~ $CIDR_RE ]]; then
+  echo "firewall: VPC_CIDR missing or malformed in $CONFIG" >&2
+  exit 1
+fi
+IFS=',' read -r -a DNS <<< "$DNS_SERVERS"
+if [ "${#DNS[@]}" -eq 0 ]; then
+  echo "firewall: DNS_SERVERS missing in $CONFIG" >&2
+  exit 1
+fi
+for ip in "${DNS[@]}"; do
+  if ! [[ "$ip" =~ $IP_RE ]]; then
+    echo "firewall: DNS_SERVERS entry malformed: $ip" >&2
+    exit 1
+  fi
+done
+
+ipt() {
+  if [ "$PRINT" = 1 ]; then
+    echo "iptables $*"
+    # In print mode every check (-C) and chain creation (-N) "fails", so the output shows
+    # the full set of commands a fresh host gets.
+    case "$1" in -C|-N) return 1 ;; esac
+    return 0
+  fi
+  iptables -w "$@"
+}
+ip6t() {
+  if [ "$PRINT" = 1 ]; then
+    echo "ip6tables $*"
+    case "$1" in -C|-N) return 1 ;; esac
+    return 0
+  fi
+  ip6tables -w "$@"
+}
+
+BRIDGES=(docker0 br-+)
+BLOCKED=(
+  169.254.0.0/16   # link-local: instance metadata (169.254.169.254), ECS/EKS agents
+  10.0.0.0/8
+  172.16.0.0/12
+  192.168.0.0/16
+  100.64.0.0/10    # CGNAT
+  127.0.0.0/8
+  0.0.0.0/8
+  224.0.0.0/4      # multicast
+  240.0.0.0/4      # reserved
+  "$VPC_CIDR"
+)
+
+if [ "$PRINT" != 1 ] && ! iptables -w -n -L DOCKER-USER >/dev/null 2>&1; then
+  echo "firewall: chain DOCKER-USER not found (is Docker running with iptables?); refusing" >&2
+  exit 1
+fi
+
+# --- IPv4, forwarded traffic (container -> elsewhere) -------------------------------------------
+ipt -N BUILDFIX-FWD 2>/dev/null || true
+ipt -F BUILDFIX-FWD
+ipt -A BUILDFIX-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+for in_if in "${BRIDGES[@]}"; do
+  for out_if in "${BRIDGES[@]}"; do
+    ipt -A BUILDFIX-FWD -i "$in_if" -o "$out_if" -j RETURN
+  done
+done
+for ip in "${DNS[@]}"; do
+  for proto in udp tcp; do
+    ipt -A BUILDFIX-FWD -p "$proto" -d "$ip" --dport 53 -j RETURN
+  done
+done
+for net in "${BLOCKED[@]}"; do
+  for in_if in "${BRIDGES[@]}"; do
+    ipt -A BUILDFIX-FWD -i "$in_if" -d "$net" -j DROP
+  done
+done
+ipt -A BUILDFIX-FWD -j RETURN
+ipt -C DOCKER-USER -j BUILDFIX-FWD 2>/dev/null || ipt -I DOCKER-USER 1 -j BUILDFIX-FWD
+
+# --- IPv4, traffic to the host itself ------------------------------------------------------------
+ipt -N BUILDFIX-IN 2>/dev/null || true
+ipt -F BUILDFIX-IN
+ipt -A BUILDFIX-IN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+for in_if in "${BRIDGES[@]}"; do
+  ipt -A BUILDFIX-IN -i "$in_if" -j DROP
+done
+ipt -A BUILDFIX-IN -j RETURN
+ipt -C INPUT -j BUILDFIX-IN 2>/dev/null || ipt -I INPUT 1 -j BUILDFIX-IN
+
+# --- IPv6: containers get none at all -----------------------------------------------------------
+if [ "$PRINT" = 1 ] || command -v ip6tables >/dev/null 2>&1; then
+  for chain in FORWARD INPUT; do
+    own="BUILDFIX-6$chain"
+    ip6t -N "$own" 2>/dev/null || true
+    ip6t -F "$own"
+    if [ "$chain" = FORWARD ]; then
+      for in_if in "${BRIDGES[@]}"; do
+        for out_if in "${BRIDGES[@]}"; do
+          ip6t -A "$own" -i "$in_if" -o "$out_if" -j RETURN
+        done
+      done
+    fi
+    for in_if in "${BRIDGES[@]}"; do
+      ip6t -A "$own" -i "$in_if" -j DROP
+    done
+    ip6t -A "$own" -j RETURN
+    ip6t -C "$chain" -j "$own" 2>/dev/null || ip6t -I "$chain" 1 -j "$own"
+  done
+fi
+
+echo "firewall: rules in place (VPC $VPC_CIDR, DNS ${DNS_SERVERS})"

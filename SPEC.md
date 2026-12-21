@@ -111,6 +111,14 @@ Implementation (Phase 3; dispatch changed in Phase 6.3): one fresh container per
 
 **Runner privileges.** sandbox-runner holds the Docker socket, so it gets no app secrets: no `.env`, no database, Redis, OpenAI, GitHub, Django or AWS settings (it refuses to start if any are set), only its runner key (`.runner.env` in dev, created by `make runner-key`). It has no database access at all: results reach the database only through the job API, which sets `RESULT_FIELDS` and nothing else. (Phase 6 security hardening gave the old Celery sandbox worker a restricted PostgreSQL role; that role was retired with the worker in Phase 6.3 S5.)
 
+**Sandbox host (Phase 6.3 S7).** In production the runner runs on its own Ubuntu 24.04 host, set up by `infra/host/sandbox/setup.sh`, which is idempotent.
+- **Runtime:** Docker ≥ 28, with gVisor `runsc` from a pinned, SHA-512-checked release. `runc` stays the default for the runner and proxy; the runner requires `runsc` for sandbox containers.
+- **Firewall:** a `DOCKER-USER`/`INPUT` firewall re-applied after every Docker start. From any Docker bridge it drops instance metadata, link-local, RFC 1918, CGNAT, the VPC CIDR, the host itself and all IPv6, allowing only DNS to the VPC resolvers. It never ACCEPTs. The runner unit won't start without it.
+- **Resource cap:** a `buildfix-sandbox.slice` (`SANDBOX_CGROUP_PARENT`) caps all runs together.
+- **Cleanup:** a 10-minute sweep removes stale `buildfix.sandbox=1` containers.
+- **Compose:** `infra/docker-compose.sandbox.yml` runs only the proxy and the runner. Images come from ECR by digest. The runner key is read from SSM at start into a root-only file; nothing else secret exists on the host.
+- **Acceptance:** `make sandbox-host-check`, run on the host, is the containment suite.
+
 Requirements:
 - Runs in throwaway Docker containers, separate from the Django app. Only sandbox-runner talks to Docker.
 - No application secrets, GitHub keys/tokens or LLM keys inside the sandbox.

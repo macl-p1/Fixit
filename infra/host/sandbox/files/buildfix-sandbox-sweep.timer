@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the BuildFix sandbox cleanup every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

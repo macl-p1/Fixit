@@ -13,7 +13,7 @@ FE_RUN := docker run --rm -u $(UID):$(GID) -e HOME=/tmp -e npm_config_cache=/tmp
 	-v $(CURDIR):/repo -w /repo/frontend node:22-alpine
 
 .DEFAULT_GOAL := help
-.PHONY: help env up runner-key down logs ps migrate makemigrations shell superuser test test-docker test-docker-runsc lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
+.PHONY: help env up runner-key down logs ps migrate makemigrations shell superuser test test-docker test-docker-runsc sandbox-host-check lint-sh lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -66,6 +66,21 @@ test-docker: sandbox-image ## Run Docker sandbox integration and escape tests
 
 test-docker-runsc: sandbox-image ## The same Docker tests with runner containers under gVisor (runsc)
 	$(BACKEND) BUILDFIX_TEST_RUNTIME=runsc $(UV) pytest -m docker -v
+
+# On the sandbox host only, as root, after infra/host/sandbox/setup.sh. SANDBOX_HOST_CHECK_TARGETS
+# (host:port,...) names the RDS, ElastiCache and app-host addresses that must stay unreachable.
+sandbox-host-check: sandbox-image ## On the sandbox host (root): containment suite + Docker escape tests under runsc
+	$(BACKEND) BUILDFIX_SANDBOX_HOST_CHECK=1 BUILDFIX_TEST_RUNTIME=runsc $(UV) pytest -m "sandbox_host or docker" -v
+
+# Every project shell script. ShellCheck runs locally if installed, else from its image (pinned).
+SH_SCRIPTS := infra/host/sandbox/setup.sh infra/host/sandbox/files/buildfix-sandbox-firewall \
+	infra/host/sandbox/files/buildfix-sandbox-runner-up infra/host/sandbox/files/buildfix-sandbox-sweep \
+	scripts/dev_runner_key.sh backend/tests/sandbox_host/netns_firewall.sh
+SHELLCHECK_IMAGE := koalaman/shellcheck:stable@sha256:c9a9cafadb136460fb5a362f6d111427486be1762adb3493d80a56a53c1cc00f
+SHELLCHECK := $(shell command -v shellcheck 2>/dev/null || echo docker run --rm -v "$(CURDIR)":/mnt:ro -w /mnt $(SHELLCHECK_IMAGE))
+
+lint-sh: ## ShellCheck every project shell script (local shellcheck, else its Docker image)
+	$(SHELLCHECK) -x $(SH_SCRIPTS)
 
 lint: ## ruff check + format check + mypy
 	$(BACKEND) $(UV) ruff check . && $(UV) ruff format --check . && $(UV) mypy .

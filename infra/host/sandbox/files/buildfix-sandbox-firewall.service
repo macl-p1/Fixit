@@ -1,0 +1,15 @@
+# BuildFix sandbox host firewall (Phase 6.3 S7). Re-applied after every Docker (re)start, so the
+# rules survive reboots and daemon restarts. buildfix-sandbox-runner.service Requires this unit.
+[Unit]
+Description=BuildFix sandbox firewall (DOCKER-USER / INPUT rules for Docker bridges)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/buildfix-sandbox-firewall
+
+[Install]
+WantedBy=docker.service multi-user.target

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Start the sandbox runner and egress proxy on the sandbox host (Phase 6.3 S7).
+# Installed as /usr/local/sbin/buildfix-sandbox-runner-up; run by buildfix-sandbox-runner.service.
+#
+#   1. Reads the runner key from SSM (SecureString) into /etc/buildfix/runner.env (root, 0600).
+#      It is the host's only secret; nothing else secret is ever written here.
+#   2. Logs in to ECR, pulls the runner, proxy and sandbox images BY DIGEST, logs out again.
+#   3. Runs docker compose (infra/docker-compose.sandbox.yml) in the foreground.
+#
+# Usage: buildfix-sandbox-runner-up [--config FILE] [--check] [--state DIR] [--docker-socket PATH]
+#   --check  validate the config and print the compose variables, then exit (no AWS, no Docker)
+#   --state / --docker-socket  defaults /etc/buildfix and /var/run/docker.sock (tests override)
+set -euo pipefail
+
+CONFIG=/etc/buildfix/sandbox-host.env
+CHECK=0
+STATE=/etc/buildfix
+SOCKET=/var/run/docker.sock
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) CONFIG="$2"; shift 2 ;;
+    --check) CHECK=1; shift ;;
+    --state) STATE="$2"; shift 2 ;;
+    --docker-socket) SOCKET="$2"; shift 2 ;;
+    *) echo "usage: $0 [--config FILE] [--check] [--state DIR] [--docker-socket PATH]" >&2; exit 2 ;;
+  esac
+done
+COMPOSE_FILE=/opt/buildfix/docker-compose.sandbox.yml
+
+value() { sed -n "s/^$1=//p" "$CONFIG" | tail -n 1; }
+need() { # need NAME REGEX: the value, or exit naming the variable (never its value)
+  local v
+  v=$(value "$1")
+  if ! [[ "$v" =~ $2 ]]; then
+    echo "runner-up: $1 missing or malformed in $CONFIG" >&2
+    exit 1
+  fi
+  printf '%s' "$v"
+}
+
+DIGEST_RE='^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'
+REGION=$(need AWS_REGION '^[a-z]{2}(-[a-z]+)+-[0-9]$')
+PARAM=$(need RUNNER_KEY_PARAMETER '^/[A-Za-z0-9_./-]+$')
+API=$(need API_URL '^https://[A-Za-z0-9.-]+(:[0-9]+)?$')
+ORIGINS=$(need ARCHIVE_ORIGINS '^https://[A-Za-z0-9.-]+(:[0-9]+)?(,https://[A-Za-z0-9.-]+(:[0-9]+)?)*$')
+LOGS=$(need LOG_GROUP '^[A-Za-z0-9_./-]+$')
+REGISTRY=$(need ECR_REGISTRY '^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com$')
+RUNNER_IMAGE=$(need RUNNER_IMAGE "$DIGEST_RE")
+PROXY_IMAGE=$(need PROXY_IMAGE "$DIGEST_RE")
+SANDBOX_IMAGE=$(need SANDBOX_IMAGE "$DIGEST_RE")
+CONCURRENCY=$(need RUNNER_CONCURRENCY '^[1-8]$')
+for image in "$RUNNER_IMAGE" "$PROXY_IMAGE" "$SANDBOX_IMAGE"; do
+  if [ "${image#"$REGISTRY"/}" = "$image" ]; then
+    echo "runner-up: every image must come from ECR_REGISTRY" >&2
+    exit 1
+  fi
+done
+
+DOCKER_GID=0
+if [ "$CHECK" != 1 ]; then
+  DOCKER_GID=$(stat -c %g "$SOCKET")
+fi
+
+compose_env() {
+  cat <<VARS
+AWS_REGION=$REGION
+API_URL=$API
+ARCHIVE_ORIGINS=$ORIGINS
+LOG_GROUP=$LOGS
+RUNNER_IMAGE=$RUNNER_IMAGE
+PROXY_IMAGE=$PROXY_IMAGE
+SANDBOX_IMAGE=$SANDBOX_IMAGE
+RUNNER_CONCURRENCY=$CONCURRENCY
+DOCKER_GID=$DOCKER_GID
+VARS
+}
+
+if [ "$CHECK" = 1 ]; then
+  compose_env
+  exit 0
+fi
+
+umask 077
+install -d -m 0700 "$STATE"
+key=$(aws ssm get-parameter --region "$REGION" --name "$PARAM" --with-decryption \
+  --query Parameter.Value --output text)
+if ! [[ "$key" =~ ^[0-9a-f]{16}\.[A-Za-z0-9_-]{43,128}$ ]]; then
+  echo "runner-up: the runner key in SSM is malformed; refusing to start" >&2
+  exit 1
+fi
+printf 'BUILDFIX_RUNNER_KEY=%s\n' "$key" > "$STATE/runner.env.new"
+mv -f "$STATE/runner.env.new" "$STATE/runner.env"
+unset key
+compose_env > "$STATE/compose.env.new"
+mv -f "$STATE/compose.env.new" "$STATE/compose.env"
+
+# ECR credentials live only for the pulls.
+aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
+trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+for image in "$RUNNER_IMAGE" "$PROXY_IMAGE" "$SANDBOX_IMAGE"; do
+  docker pull --quiet "$image" >/dev/null
+done
+docker logout "$REGISTRY" >/dev/null 2>&1 || true
+trap - EXIT
+
+exec docker compose -p buildfix-sandbox -f "$COMPOSE_FILE" --env-file "$STATE/compose.env" \
+  up --pull never --no-build --remove-orphans

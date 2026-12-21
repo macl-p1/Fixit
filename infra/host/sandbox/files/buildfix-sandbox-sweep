@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# BuildFix sandbox host cleanup (Phase 6.3 S7), run every 10 minutes by buildfix-sandbox-sweep.timer.
+# Removes sandbox containers (label buildfix.sandbox=1) older than the longest possible run, then
+# dangling images and unused anonymous volumes. The runner and proxy carry no such label.
+#
+# Usage: buildfix-sandbox-sweep [MAX_AGE_MINUTES]   (default 30; a run's deadline is ~14)
+set -euo pipefail
+
+max_age_min="${1:-30}"
+if ! [[ "$max_age_min" =~ ^[0-9]+$ ]] || [ "$max_age_min" -lt 15 ]; then
+  echo "sweep: MAX_AGE_MINUTES must be a whole number >= 15" >&2
+  exit 2
+fi
+now=$(date +%s)
+removed=0
+while read -r id; do
+  [ -n "$id" ] || continue
+  created=$(docker inspect -f '{{.Created}}' "$id" 2>/dev/null) || continue
+  started=$(date -d "$created" +%s) || continue
+  if [ $((now - started)) -gt $((max_age_min * 60)) ]; then
+    docker rm -f "$id" >/dev/null && removed=$((removed + 1))
+  fi
+done < <(docker ps -aq --filter label=buildfix.sandbox=1)
+docker image prune -f >/dev/null
+docker volume prune -f >/dev/null
+echo "sweep: removed $removed stale sandbox container(s)"

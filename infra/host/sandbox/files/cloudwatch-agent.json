@@ -1,0 +1,13 @@
+{
+  "agent": {"metrics_collection_interval": 60, "run_as_user": "cwagent"},
+  "metrics": {
+    "namespace": "BuildFix/SandboxHost",
+    "append_dimensions": {"AutoScalingGroupName": "${aws:AutoScalingGroupName}", "InstanceId": "${aws:InstanceId}"},
+    "aggregation_dimensions": [["AutoScalingGroupName"]],
+    "metrics_collected": {
+      "cpu": {"measurement": ["usage_active"], "totalcpu": true},
+      "mem": {"measurement": ["used_percent"]},
+      "disk": {"measurement": ["used_percent"], "resources": ["/"], "ignore_file_system_types": ["tmpfs", "overlay", "squashfs"]}
+    }
+  }
+}

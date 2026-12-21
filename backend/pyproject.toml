@@ -80,4 +80,5 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "docker: needs a running Docker daemon (skipped otherwise)",
+    "sandbox_host: the sandbox host containment suite (make sandbox-host-check, on that host only)",
 ]

@@ -4,6 +4,106 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · S7 sandbox host bootstrap (2026-12-21)
+
+**Built:** everything the dedicated sandbox host needs, ready to apply but not run on a real host yet. The real-host half of S7 (running the containment suite there) happens in S9, after S8 creates the host.
+- **`infra/host/sandbox/setup.sh`** (Ubuntu 24.04, x86_64, root). It is idempotent: a second run changes nothing and restarts nothing.
+  - **Packages:** Docker Engine and the Compose plugin from Docker's apt repository. The signing key is checked against a pinned fingerprint, and Engine ≥ 28 is required for isolated bridge gateways. Also unattended-upgrades and the AWS CLI.
+  - **gVisor:** release `20261214.0` from the archive whose SHA-512 is pinned in the script. That is the archive S0 verified. Only `runsc` and its `gvisor-bin/` sidecars are installed, into `/usr/local/lib/gvisor`.
+  - **Files:** all of them are written only when their content or mode differs:
+    - `daemon.json`: runsc registered, runc stays the default, no-new-privileges, no userland proxy, live-restore, log rotation;
+    - the firewall and its unit;
+    - the `buildfix-sandbox.slice`;
+    - the sweep timer;
+    - the runner unit and its start script;
+    - the compose file;
+    - the CloudWatch agent config.
+  - **Restarts:** Docker only when `daemon.json` or runsc changed.
+  - `--render-only DIR` writes the files under DIR and touches nothing else; the tests use it.
+- **Firewall** (`buildfix-sandbox-firewall` + unit). It owns two chains: `BUILDFIX-FWD`, jumped to first from `DOCKER-USER`, and `BUILDFIX-IN`, jumped to first from `INPUT`.
+  - From any Docker bridge, these are dropped: link-local (instance metadata), RFC 1918, CGNAT, loopback, multicast/reserved, the VPC CIDR, the host itself, and all IPv6.
+  - The exceptions are DNS (port 53 only) to the configured resolvers, and bridge-to-bridge traffic, which Docker's own rules still decide.
+  - Rules only RETURN or DROP, never ACCEPT.
+  - The unit is `PartOf=docker.service`, so the rules come back after every Docker restart and reboot.
+  - The script fails if `DOCKER-USER` is missing, and the runner unit `Requires` the firewall unit.
+- **Slice:** `buildfix-sandbox.slice` caps every sandbox run together: CPU quota, memory (no swap) and tasks. By default it gets every vCPU but one and all memory but 1.5 GiB.
+  - The executor gained `SANDBOX_CGROUP_PARENT` (empty by default, so dev is unchanged). It puts sandbox containers in the slice and refuses anything that isn't a plain `*.slice` name, both in preflight and when building the options.
+- **Sweep timer** (every 10 min): removes `buildfix.sandbox=1` containers older than 30 minutes (a run's deadline is about 14), plus dangling images and unused anonymous volumes.
+- **Runner start** (`buildfix-sandbox-runner-up` + unit):
+  - It reads the runner key from SSM into `/etc/buildfix/runner.env`, written as root with mode 0600.
+  - It logs in to ECR, pulls the runner, proxy and sandbox images by digest only (tags and other registries are refused), and logs out.
+  - It then runs `infra/docker-compose.sandbox.yml` in the foreground. `--check` validates the config without AWS or Docker.
+- **`infra/docker-compose.sandbox.yml`** runs only `sandbox-proxy` and `sandbox-runner`:
+  - Its sandbox networks are identical to the dev stack's.
+  - The runner sits on its own `runner` bridge, with a read-only root, `/tmp` as tmpfs, `cap_drop ALL`, uid 10001, and the socket as its only mount.
+  - Its environment requires `runsc` and sets the slice. It holds no AWS or app settings.
+  - Container logs go to CloudWatch through the `awslogs` driver.
+- **Containment suite** `tests/sandbox_host/` (`-m sandbox_host`; skipped unless `BUILDFIX_SANDBOX_HOST_CHECK=1`). `make sandbox-host-check` runs it on the host as root, together with the Docker escape tests under runsc. On the host nothing in it skips. It covers:
+  - runsc registered with runc as the default;
+  - the firewall chains in place;
+  - the units enabled and active;
+  - the slice limits;
+  - `runner.env` readable by root only;
+  - only the runner and the proxy running on the host;
+  - the runner's environment passing its own allowlist;
+  - the socket mounted only in the runner;
+  - an executor-built container running under gVisor in the slice, reaching only the proxy, with the proxy allowing only PyPI and the network gone after the disconnect;
+  - from the egress and runner bridges: the internet reachable (as a control), but not instance metadata, the host, private ranges or the VPC targets named in `SANDBOX_HOST_CHECK_TARGETS`;
+  - a real job running end to end with the production limits.
+
+**Changed from the plan:**
+- **gVisor install:** from the pinned archive and its SHA-512, not gVisor's apt repository (the S0 write-up suggested the repo). A hash pinned in the repository is a stricter pin than trusting a repository key on first use. Upgrading means changing the pin and re-running `make test-docker-runsc`.
+- **CloudWatch agent:** installed through SSM (`AWS-ConfigureAWSPackage`) in S8. `setup.sh` only writes its config and loads it if the agent is present.
+- **runsc path:** `daemon.json` points at `/usr/local/lib/gvisor/runsc` (the S0 layout, which needs the sidecars next to it), not `/usr/local/bin/runsc`.
+- **Executor:** gained one optional setting, `SANDBOX_CGROUP_PARENT`. Plan §7 called for `--cgroup-parent`; nothing else changed.
+
+**Verified after the first write-up:**
+- **Firewall against real iptables, without root** (`tests/sandbox_host/test_firewall_netns.py`, which drives `netns_firewall.sh`). Inside `unshare -rn`, a private user and network namespace, it builds a `br-*` bridge with a "container", a "VPC" holding an RDS and a resolver, "instance metadata" and "the internet".
+  - Before the firewall, every target is reachable (the control).
+  - After it, from the container: the internet and DNS to the resolver are still reachable. RDS, the resolver's other ports, metadata, and the host on its bridge and VPC addresses are all blocked.
+  - A second run leaves identical rules (38 = 38) and adds no ACCEPT.
+  - The script refuses to run when `DOCKER-USER` is missing.
+  - Mutation check: removing the metadata block fails 2 tests.
+  - It found nothing wrong, apart from "Chain already exists" noise on re-runs, now silenced.
+- **Runner start, end to end with stand-in `aws`/`docker`:**
+  - `runner.env` holds only the key, mode 0600, in a 0700 directory.
+  - The key never appears in any command line, in output or in `compose.env`, and ECR's password reaches `docker login` only on stdin.
+  - The order is login, then three pulls (all by digest), then logout, then `compose up --pull never --no-build`.
+  - A malformed key from SSM stops it before anything is written.
+  - For these tests the script gained `--state DIR` and `--docker-socket PATH`; the defaults are unchanged.
+- **Sweep:** with a stand-in `docker`, it removes only containers older than 30 minutes, then prunes.
+- **Docker apt key:** docs.docker.com doesn't publish a fingerprint. I fetched `https://download.docker.com/linux/ubuntu/gpg` and computed it locally: its primary key is `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`, the value pinned in `setup.sh`. The second fingerprint in that file is a subkey; `setup.sh` reads only the first.
+- The Docker docs list Ubuntu 24.04 as supported, and the version on this machine (29.10.2) matches their example.
+
+- **ShellCheck 0.12.0** (image `koalaman/shellcheck:stable`, 10.4 MB, pinned by digest in the Makefile): `make lint-sh` now covers all 6 project shell scripts. It uses a local `shellcheck` if one is installed, otherwise the pinned image, and a test checks that the list is complete. It found 4 issues, all fixed and none suppressed:
+  - **Two SC2337 warnings in `setup.sh`.** `runsc --version | grep -q` and `docker info | grep -q` race under `pipefail`. The first could have reinstalled gVisor and restarted Docker on a re-run; the second could have failed setup with "runsc is not registered" when it was. Both outputs are now captured first, then matched.
+  - **SC1091 in `setup.sh`.** `/etc/os-release` is now parsed rather than sourced, like every other file setup reads.
+  - **SC2015 in the namespace test harness.** An `A && B || C` was rewritten as if/else.
+  - `test_shellcheck_is_clean` now runs through the image too, instead of being skipped. It failed on the 4 findings before the fixes.
+
+**Still unverified (needs the real host, S9):**
+- the package and service sections of `setup.sh`;
+- that the rules survive a reboot and a Docker restart on systemd;
+- the awslogs driver;
+- the real SSM and ECR calls;
+
+**Local run of the containment suite** against the dev stack (as a check of the suite itself): 10 passed, 14 failed. Every failure was something the dev machine lacks: not root; no firewall, slice or units; other services running; the runner writable and on the default network; no gVisor in dev. The bridge test also caught a service on the dev machine's LAN address being reachable from a container on an ordinary bridge. That is exactly the gap the host firewall closes.
+
+**New:**
+- **Files:** `infra/host/sandbox/` (`setup.sh`, `sandbox-host.env.example`, `files/`), `infra/docker-compose.sandbox.yml`, `tests/test_sandbox_host_bootstrap.py` (63), `tests/sandbox_host/test_firewall_netns.py` (6, real iptables in a private namespace) and `tests/sandbox_host/test_containment.py` (24, host only).
+- **Make targets:** `make sandbox-host-check` and `make lint-sh`.
+- **Pytest marker:** `sandbox_host`.
+- **Setting:** `SANDBOX_CGROUP_PARENT`.
+
+**Tests:**
+- PostgreSQL 16: 1213 passed, 25 skipped (the 24 host-only tests, plus shellcheck, which isn't installed). SQLite: 1209 passed, 29 skipped.
+- `make test-docker`: 17/17. `make test-docker-runsc`: 17/17.
+- Mutation check: disabling the unchanged-file check in `setup.sh`, or removing the VPC drop from the firewall, fails 3 tests.
+- The runner image passes `--check-config` read-only, with the host's user and options.
+- ruff, mypy, migrations check and `git diff --check` are clean.
+
+---
+
 ## Phase 6.3 · S5 dev cut-over to sandbox-runner (2026-12-21)
 
 **Built:** the dev stack now runs sandbox jobs only through sandbox-runner and the job API. The Celery sandbox path is gone.

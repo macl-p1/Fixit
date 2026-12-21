@@ -1,0 +1,3 @@
+// BuildFix sandbox host (Phase 6.3 S7): daily package lists and unattended security upgrades.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";

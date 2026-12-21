@@ -205,6 +205,8 @@ SANDBOX_NETWORK = env("SANDBOX_NETWORK", default="buildfix-sandbox")
 SANDBOX_PROXY = env("SANDBOX_PROXY", default="sandbox-proxy:3128")
 # e.g. "runsc" (gVisor): refuse every run unless this runtime is configured and registered.
 SANDBOX_REQUIRED_RUNTIME = env("SANDBOX_REQUIRED_RUNTIME", default="")
+# Sandbox host only: the systemd slice that caps all sandbox runs (Phase 6.3 S7).
+SANDBOX_CGROUP_PARENT = env("SANDBOX_CGROUP_PARENT", default="")
 SANDBOX_CPUS = env.float("SANDBOX_CPUS", default=2.0)
 SANDBOX_MEMORY = env("SANDBOX_MEMORY", default="2g")
 SANDBOX_PIDS = env.int("SANDBOX_PIDS", default=256)

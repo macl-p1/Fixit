@@ -70,6 +70,14 @@ ENVIRONMENT = {
 }
 
 
+class SandboxUnavailable(Exception):
+    """A required security control is missing: the run is refused (fail closed)."""
+
+
+# A plain systemd slice name ("buildfix-sandbox.slice"): no paths, no leading dash.
+_SLICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,120}\.slice")
+
+
 @dataclass(frozen=True)
 class SandboxLimits:
     image: str
@@ -84,6 +92,9 @@ class SandboxLimits:
     test_timeout: int
     proxy: str = ""  # host:port of the egress proxy on the sandbox network
     required_runtime: str = ""  # refuse to run unless the runtime is exactly this
+    # Sandbox host (Phase 6.3 S7): run containers under this systemd slice, whose CPUQuota and
+    # MemoryMax cap all runs together so the runner, proxy and dockerd keep headroom.
+    cgroup_parent: str = ""
 
     @classmethod
     def from_settings(cls) -> "SandboxLimits":
@@ -100,6 +111,7 @@ class SandboxLimits:
             test_timeout=int(settings.SANDBOX_TEST_TIMEOUT),
             proxy=str(settings.SANDBOX_PROXY),
             required_runtime=str(settings.SANDBOX_REQUIRED_RUNTIME),
+            cgroup_parent=str(getattr(settings, "SANDBOX_CGROUP_PARENT", "")),
         )
 
 
@@ -164,15 +176,17 @@ def container_options(
     }
     if limits.runtime and limits.runtime != "runc":
         options["runtime"] = limits.runtime
+    if limits.cgroup_parent:
+        if not _SLICE.fullmatch(limits.cgroup_parent):
+            raise SandboxUnavailable(
+                "cgroup parent must be a systemd slice name (SANDBOX_CGROUP_PARENT)"
+            )
+        options["cgroup_parent"] = limits.cgroup_parent
     if extra_hosts:
         # The proxy's address on the sandbox network, pinned in /etc/hosts: Docker's embedded
         # DNS (127.0.0.11) isn't reachable under gVisor, and this needs no DNS at all.
         options["extra_hosts"] = dict(extra_hosts)
     return options
-
-
-class SandboxUnavailable(Exception):
-    """A required security control is missing: the run is refused (fail closed)."""
 
 
 _PROXY = re.compile(r"^(?P<host>[A-Za-z0-9][A-Za-z0-9.-]{0,252}):(?P<port>[0-9]{1,5})$")
@@ -369,6 +383,8 @@ class DockerExecutor:
         address. Nothing is created here: a missing network is an error, never something to
         improvise (an ordinary bridge network would have internet and host access)."""
         limits = self.limits
+        if limits.cgroup_parent and not _SLICE.fullmatch(limits.cgroup_parent):
+            raise SandboxUnavailable("cgroup parent must be a systemd slice name")
         if limits.required_runtime:
             if limits.runtime != limits.required_runtime:
                 raise SandboxUnavailable(

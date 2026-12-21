@@ -1,0 +1,17 @@
+{
+  "runtimes": {
+    "runsc": {
+      "path": "@RUNSC_PATH@",
+      "runtimeArgs": ["--platform=systrap"]
+    }
+  },
+  "default-runtime": "runc",
+  "iptables": true,
+  "ip6tables": true,
+  "userland-proxy": false,
+  "no-new-privileges": true,
+  "icc": false,
+  "live-restore": true,
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "10m", "max-file": "3"}
+}
