@@ -24,7 +24,8 @@ backend/                    Django project (uv-managed, Python 3.12)
                             patching.py, pull_requests.py (PR from a validated fix), tasks.py,
                             management/commands/investigate_run.py
     sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
-                            install.py, tasks.py, SandboxRun model
+                            install.py, tasks.py, SandboxRun model; Phase 6.3 job API: leases.py,
+                            runner_auth.py, runner_views.py (/api/internal/sandbox/, runner key only)
   tests/                    pytest suite + factories.py
 sandbox-images/             runner image(s) for the sandbox (python3.12/) and the PyPI-only egress
                             proxy (egress-proxy/) that is the sandbox network's only way out
@@ -50,6 +51,7 @@ make fmt           # ruff format + ruff check --fix
 make openapi       # regenerate backend/openapi.yaml
 make sandbox-image # build buildfix-sandbox:py3.12 (Phase 3)
 make test-docker   # build the image, run the Docker containment tests (-m docker)
+make test-docker-runsc  # the same tests with runner containers under gVisor (needs runsc registered)
 make eval          # agent vs evals/fixtures: dry run; ARGS="--yes [--sandbox]" = REAL OpenAI calls (ask first)
 make investigate REPO=owner/name RUN=<run-id> ORG=<org-id>   # real failed run (needs App + key)
 make fe-install / fe-types / fe-lint / fe-test / fe-build     # frontend, in a node:22-alpine container
@@ -59,7 +61,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 ## Invariants (a change that weakens one is wrong even if tests pass)
 
-1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. During install the container is only on the `internal` sandbox network whose sole exit is the egress proxy (HTTPS CONNECT to PyPI, internal addresses refused); the executor fails closed if the network isn't internal, the proxy is unreachable, or a required runtime is missing, and never creates a network itself. The sandbox worker's DB role may only read sandbox runs and update their result columns (`RESULT_FIELDS`). Never relax these without an escape test and a SPEC update.
+1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. During install the container is only on the `internal`, gateway-isolated sandbox network whose sole exit is the egress proxy (HTTPS CONNECT to PyPI, internal addresses refused; its address pinned via `extra_hosts`). The executor fails closed if the network isn't internal or gateway-isolated, the proxy isn't exactly one container on it or is unreachable, the network can't be proven gone from inside the container before the check, or a required runtime is missing. It never creates a network itself. Docker tests must pass under both `make test-docker` and `make test-docker-runsc`. The sandbox worker's DB role may only read sandbox runs and update their result columns (`RESULT_FIELDS`). Never relax these without an escape test and a SPEC update.
 2. **Secrets stay out:** GitHub App key, installation tokens and LLM keys never go into prompts, logs, DB rows, exceptions or sandbox containers.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.

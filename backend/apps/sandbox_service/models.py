@@ -36,6 +36,22 @@ RESULT_FIELDS = (
 )
 
 
+class SandboxRunnerKey(models.Model):
+    """A sandbox host's credential for the internal job API (Phase 6.3). Only a SHA-256 of the
+    256-bit secret is stored; the runner sends ``Bearer <key_id>.<secret>``."""
+
+    name = models.CharField(max_length=100)
+    key_id = models.CharField(max_length=32, unique=True)
+    secret_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self) -> str:
+        state = "revoked" if self.revoked_at else "active"
+        return f"runner key {self.name} ({self.key_id}, {state})"
+
+
 class SandboxRun(models.Model):
     """One check run in the sandbox (SPEC §3.6, §5.1). Output is redacted."""
 
@@ -69,6 +85,16 @@ class SandboxRun(models.Model):
     error = models.TextField(blank=True)
     image = models.CharField(max_length=200, blank=True)
     duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    # Job API leases (Phase 6.3). Only runs handed out through the API have a lease_hash; runs
+    # taken by the Celery sandbox worker never do, so lease expiry never touches them.
+    leased_by = models.ForeignKey(
+        SandboxRunnerKey, on_delete=models.SET_NULL, null=True, blank=True, related_name="runs"
+    )
+    lease_hash = models.CharField(max_length=64, blank=True, default="")
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    claim_count = models.PositiveSmallIntegerField(default=0)
+    archive_sha256 = models.CharField(max_length=64, blank=True, default="")
+    archive_size = models.PositiveBigIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)

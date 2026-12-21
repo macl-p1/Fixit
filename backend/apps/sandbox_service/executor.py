@@ -21,6 +21,7 @@ This is not a complete security boundary for arbitrary untrusted code (see SPEC 
 """
 
 import contextlib
+import ipaddress
 import logging
 import math
 import re
@@ -129,7 +130,12 @@ class SandboxResult:
     install_commands: list[list[str]] = field(default_factory=list)
 
 
-def container_options(limits: SandboxLimits, labels: dict[str, str]) -> dict[str, Any]:
+def container_options(
+    limits: SandboxLimits,
+    labels: dict[str, str],
+    *,
+    extra_hosts: dict[str, str] | None = None,
+) -> dict[str, Any]:
     tmpfs_exec = "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=0755"
     options: dict[str, Any] = {
         "image": limits.image,
@@ -158,6 +164,10 @@ def container_options(limits: SandboxLimits, labels: dict[str, str]) -> dict[str
     }
     if limits.runtime and limits.runtime != "runc":
         options["runtime"] = limits.runtime
+    if extra_hosts:
+        # The proxy's address on the sandbox network, pinned in /etc/hosts: Docker's embedded
+        # DNS (127.0.0.11) isn't reachable under gVisor, and this needs no DNS at all.
+        options["extra_hosts"] = dict(extra_hosts)
     return options
 
 
@@ -166,11 +176,39 @@ class SandboxUnavailable(Exception):
 
 
 _PROXY = re.compile(r"^(?P<host>[A-Za-z0-9][A-Za-z0-9.-]{0,252}):(?P<port>[0-9]{1,5})$")
-# Run inside the container before installing: can the egress proxy be reached at all?
+# In-container probes run with the image's own interpreter, isolated (-I) and without site
+# (-S): nothing the repository installed into the venv (.pth files, sitecustomize) loads.
+PROBE_PYTHON = ["/usr/local/bin/python", "-I", "-S", "-c"]
+# Before installing: can the egress proxy be reached at all?
 _PROXY_PROBE = (
     "import socket,sys\n"
     "socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5).close()\n"
 )
+# After the disconnect (F3): the proxy, the network's only other member, must be unreachable.
+# Only the exact marker with exit 0 counts as proof; anything else refuses the check. Under
+# gVisor the interface stays visible after a disconnect, so Docker's view alone isn't proof.
+OFFLINE_MARKER = "BUILDFIX-OFFLINE"
+_OFFLINE_PROBE = (
+    "import socket,sys\n"
+    "try:\n"
+    "    socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3).close()\n"
+    "except OSError:\n"
+    f"    print('{OFFLINE_MARKER}')\n"
+    "    sys.exit(0)\n"
+    "print('BUILDFIX-STILL-ONLINE')\n"
+    "sys.exit(3)\n"
+)
+GATEWAY_MODES = (
+    "com.docker.network.bridge.gateway_mode_ipv4",
+    "com.docker.network.bridge.gateway_mode_ipv6",
+)
+
+
+@dataclass(frozen=True)
+class ProxyAddress:
+    host: str  # the name pip uses (SANDBOX_PROXY), pinned in the runner's /etc/hosts
+    ip: str  # its address on the sandbox network
+    port: int
 
 
 def install_environment(proxy: str) -> dict[str, str]:
@@ -228,12 +266,16 @@ class DockerExecutor:
         watchdog: threading.Timer | None = None
         try:
             try:
-                self._preflight()
+                proxy = self.preflight()
             except SandboxUnavailable as exc:
                 result.error = f"sandbox unavailable: {exc}"
                 return result
             container = self.client.containers.create(
-                **container_options(self.limits, {"buildfix.job": job.label})
+                **container_options(
+                    self.limits,
+                    {"buildfix.job": job.label},
+                    extra_hosts={proxy.host: proxy.ip},
+                )
             )
             deadline = (
                 self.limits.install_timeout + self.limits.test_timeout + self._rerun_timeout() + 90
@@ -244,7 +286,7 @@ class DockerExecutor:
             container.start()
             self._upload(container, job.archive)
 
-            if _uses_network(job.install) and not self._proxy_reachable(container):
+            if _uses_network(job.install) and not self._proxy_reachable(container, proxy):
                 result.error = (
                     "sandbox unavailable: the egress proxy can't be reached from the sandbox "
                     "network; refusing to install"
@@ -272,6 +314,13 @@ class DockerExecutor:
             if container.attrs.get("NetworkSettings", {}).get("Networks"):
                 result.phase = "setup"
                 result.error = "network was still attached after disconnect; not running the check"
+                return result
+            if not self._proven_offline(container, proxy):
+                result.phase = "setup"
+                result.error = (
+                    "the sandbox network is still reachable from inside the container after "
+                    "the disconnect (or that couldn't be proven); not running the check"
+                )
                 return result
 
             result.phase = "test"
@@ -314,11 +363,11 @@ class DockerExecutor:
 
     # -- helpers ----------------------------------------------------------------------------
 
-    def _preflight(self) -> None:
-        """Refuse to run unless the required runtime, the internal network and the proxy
-        setting are all in place. Nothing is created here: a missing network is an error,
-        never something to improvise (an ordinary bridge network would have internet and
-        host access)."""
+    def preflight(self) -> ProxyAddress:
+        """Refuse to run unless the required runtime, the internal network with an isolated
+        gateway, and exactly one egress proxy on it are all in place. Returns the proxy's
+        address. Nothing is created here: a missing network is an error, never something to
+        improvise (an ordinary bridge network would have internet and host access)."""
         limits = self.limits
         if limits.required_runtime:
             if limits.runtime != limits.required_runtime:
@@ -336,19 +385,77 @@ class DockerExecutor:
         matches = [n for n in self.client.networks.list(names=[name]) if n.name == name]
         if not matches:
             raise SandboxUnavailable(f"sandbox network {name!r} does not exist")
-        attrs = getattr(matches[0], "attrs", None) or {}
+        # The list endpoint omits containers: inspect the exact network.
+        network = self.client.networks.get(getattr(matches[0], "id", name))
+        attrs = getattr(network, "attrs", None) or {}
         if attrs.get("Internal") is not True:
             raise SandboxUnavailable(f"sandbox network {name!r} is not an internal network")
-        if not _PROXY.match(limits.proxy or ""):
-            raise SandboxUnavailable("no valid egress proxy (SANDBOX_PROXY host:port) is set")
-
-    def _proxy_reachable(self, container: Any) -> bool:
-        match = _PROXY.match(self.limits.proxy)
+        options = attrs.get("Options") or {}
+        modes = GATEWAY_MODES if attrs.get("EnableIPv6") else GATEWAY_MODES[:1]
+        if any(options.get(mode) != "isolated" for mode in modes):
+            # F1: otherwise the host has an address on this network, and any service
+            # listening on the host is reachable from the install phase.
+            raise SandboxUnavailable(
+                f"sandbox network {name!r} must have an isolated gateway "
+                "(com.docker.network.bridge.gateway_mode_ipv4/ipv6=isolated)"
+            )
+        match = _PROXY.match(limits.proxy or "")
         if match is None:
-            return False
-        argv = ["python", "-I", "-c", _PROXY_PROBE, match["host"], match["port"]]
+            raise SandboxUnavailable("no valid egress proxy (SANDBOX_PROXY host:port) is set")
+        return ProxyAddress(
+            match["host"], self._proxy_ip(attrs, name, match["host"]), int(match["port"])
+        )
+
+    def _proxy_ip(self, attrs: dict[str, Any], network: str, host: str) -> str:
+        """The address of the one container on the sandbox network known as ``host`` (its
+        name or a network alias), inside the network's subnet. Anything else: refuse."""
+        found: list[str] = []
+        for container_id in attrs.get("Containers") or {}:
+            try:
+                peer = self.client.containers.get(container_id)
+            except Exception:  # noqa: BLE001 - gone in the meantime
+                logger.info("sandbox network member %s disappeared during preflight", container_id)
+                continue
+            entry = ((peer.attrs.get("NetworkSettings") or {}).get("Networks") or {}).get(network)
+            if not entry:
+                continue
+            names = {str(peer.name).lstrip("/"), *(entry.get("Aliases") or [])}
+            names |= set(entry.get("DNSNames") or [])
+            if host in names:
+                found.append(str(entry.get("IPAddress") or ""))
+        if len(found) != 1:
+            raise SandboxUnavailable(
+                f"egress proxy {host!r}: expected exactly one container with that name on the "
+                f"sandbox network, found {len(found)}"
+            )
+        subnets = [
+            ipaddress.ip_network(c["Subnet"], strict=False)
+            for c in ((attrs.get("IPAM") or {}).get("Config") or [])
+            if c.get("Subnet")
+        ]
+        try:
+            ip = ipaddress.ip_address(found[0])
+        except ValueError as exc:
+            raise SandboxUnavailable(f"egress proxy {host!r} has no valid address") from exc
+        if not any(ip in subnet for subnet in subnets):
+            raise SandboxUnavailable(
+                f"egress proxy {host!r} address is outside the sandbox network"
+            )
+        return str(ip)
+
+    def _proxy_reachable(self, container: Any, proxy: ProxyAddress) -> bool:
+        # By name: also proves the /etc/hosts entry pip will rely on.
+        argv = [*PROBE_PYTHON, _PROXY_PROBE, proxy.host, str(proxy.port)]
         code, _ = self._exec(container, argv, 15)
         return code == 0
+
+    def _proven_offline(self, container: Any, proxy: ProxyAddress) -> bool:
+        argv = [*PROBE_PYTHON, _OFFLINE_PROBE, proxy.ip, str(proxy.port)]
+        try:
+            code, text = self._exec(container, argv, 15)
+        except Exception:  # noqa: BLE001 - no proof, no check
+            return False
+        return code == 0 and text.strip().splitlines()[-1:] == [OFFLINE_MARKER]
 
     def _exec(
         self, container: Any, argv: list[str], timeout: int, env: dict[str, str] | None = None

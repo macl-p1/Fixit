@@ -26,6 +26,13 @@ class Executor(Protocol):
     def run(self, job: SandboxJob) -> SandboxResult: ...
 
 
+def run_time_limit() -> int:
+    """Seconds one run may take: install + check + the isolated re-run of new failures
+    (capped) + slack. The Celery task limit and the job API's lease deadline both use it."""
+    install, test = int(settings.SANDBOX_INSTALL_TIMEOUT), int(settings.SANDBOX_TEST_TIMEOUT)
+    return install + test + min(test, 300) + 120
+
+
 def shared_dir() -> Path:
     return Path(settings.SHARED_WORKSPACE_DIR)
 

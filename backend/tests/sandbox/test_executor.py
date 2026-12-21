@@ -150,9 +150,12 @@ def test_refuses_to_run_without_a_valid_proxy_setting(bad: str) -> None:
     assert client.containers.created == []
 
 
+PROBE_PY = ["/usr/local/bin/python", "-I", "-S", "-c"]  # image interpreter, no site/.pth
+
+
 def test_refuses_to_install_when_the_proxy_is_unreachable() -> None:
     def handler(cmd: list[str]) -> tuple[int, bytes]:
-        if cmd[:3] == ["python", "-I", "-c"]:
+        if cmd[:4] == PROBE_PY:
             return 1, b"ConnectionRefusedError\n"
         return 0, b""
 
@@ -168,7 +171,7 @@ def test_proxy_probe_targets_the_configured_proxy_and_install_uses_it() -> None:
     client = FakeClient()
     DockerExecutor(client=client, limits=LIMITS).run(job())
     execs = list(client.api.execs.values())
-    probe = next(e for e in execs if e["cmd"][4:7] == ["python", "-I", "-c"])
+    probe = next(e for e in execs if e["cmd"][4:8] == PROBE_PY)
     assert probe["cmd"][-2:] == ["sandbox-proxy", "3128"]
     pip = next(e for e in execs if "pip" in e["cmd"][4])
     env = pip["kwargs"]["environment"]
@@ -183,7 +186,129 @@ def test_no_proxy_probe_when_nothing_is_downloaded() -> None:
     venv_only = [["python", "-m", "venv", "--system-site-packages", "/deps/venv"]]
     result = DockerExecutor(client=client, limits=LIMITS).run(job(install=venv_only))
     assert result.install_ok
-    assert not any(e["cmd"][4:7] == ["python", "-I", "-c"] for e in client.api.execs.values())
+    assert not any(
+        e["cmd"][4:8] == PROBE_PY and "BUILDFIX-OFFLINE" not in e["cmd"][8]
+        for e in client.api.execs.values()
+    )
+
+
+# -- F1: isolated gateway (the host has no address on the sandbox network) -------------------
+
+
+def test_refuses_an_internal_network_whose_gateway_is_not_isolated() -> None:
+    """An internal network still gives the host an address on it (its gateway), so services
+    listening on the host would be reachable from the install phase (S0 finding F1)."""
+    client = FakeClient()
+    client.networks.options["buildfix-sandbox"] = {}
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "isolated" in result.error
+    assert client.containers.created == []
+
+
+def test_ipv6_networks_need_an_isolated_ipv6_gateway_too() -> None:
+    client = FakeClient()
+    client.networks.ipv6.add("buildfix-sandbox")
+    client.networks.options["buildfix-sandbox"] = {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+    }
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "isolated" in result.error
+    client.networks.options["buildfix-sandbox"]["com.docker.network.bridge.gateway_mode_ipv6"] = (
+        "isolated"
+    )
+    assert DockerExecutor(client=client, limits=LIMITS).run(job()).error == ""
+
+
+# -- F2: the proxy is reached by name through /etc/hosts (no embedded DNS under gVisor) -------
+
+
+def test_proxy_name_is_pinned_in_etc_hosts_from_the_sandbox_network() -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.error == "" and result.install_ok
+    options = client.containers.created[0].options
+    assert options["extra_hosts"] == {"sandbox-proxy": "172.30.0.2"}
+    # The egress policy is unchanged: pip still goes to the same proxy, by the same name.
+    pip = next(e for e in client.api.execs.values() if "pip" in e["cmd"][4])
+    assert pip["kwargs"]["environment"]["HTTPS_PROXY"] == "http://sandbox-proxy:3128"
+
+
+def test_proxy_can_also_be_found_by_container_name() -> None:
+    client = FakeClient()
+    limits = replace(LIMITS, proxy="buildfix-sandbox-proxy-1:3128")
+    DockerExecutor(client=client, limits=limits).run(job())
+    assert client.containers.created[0].options["extra_hosts"] == {
+        "buildfix-sandbox-proxy-1": "172.30.0.2"
+    }
+
+
+def test_refuses_when_the_proxy_is_not_on_the_sandbox_network() -> None:
+    client = FakeClient()
+    client.networks.peers["buildfix-sandbox"] = []
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "egress proxy" in result.error
+    assert client.containers.created == []
+
+
+def test_refuses_when_two_containers_claim_the_proxy_name() -> None:
+    client = FakeClient()
+    client.networks.peers["buildfix-sandbox"].append(
+        {"id": "evil", "name": "evil", "aliases": ["sandbox-proxy"], "ip": "172.30.0.9"}
+    )
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "egress proxy" in result.error
+    assert client.containers.created == []
+
+
+@pytest.mark.parametrize("ip", ["", "not-an-ip", "10.9.9.9", "169.254.169.254"])
+def test_refuses_a_proxy_address_outside_the_sandbox_subnet(ip: str) -> None:
+    client = FakeClient()
+    client.networks.peers["buildfix-sandbox"][0]["ip"] = ip
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "egress proxy" in result.error
+    assert client.containers.created == []
+
+
+# -- F3: proof from inside the container that the network is gone ---------------------------
+
+
+def _test_ran(client: FakeClient) -> bool:
+    return any("pytest" in e["cmd"] for e in client.api.execs.values())
+
+
+def test_offline_proof_runs_after_disconnect_and_before_the_check() -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.error == "" and result.phase == "test"
+    events = client.events
+    disconnect = events.index("disconnect buildfix-sandbox")
+    probe = next(i for i, e in enumerate(events) if "BUILDFIX-OFFLINE" in e)
+    test = next(i for i, e in enumerate(events) if "pytest" in e and "BUILDFIX" not in e)
+    assert disconnect < probe < test
+    cmd = next(
+        e["cmd"] for e in client.api.execs.values() if "BUILDFIX-OFFLINE" in " ".join(e["cmd"])
+    )
+    assert cmd[4:8] == PROBE_PY  # the image's own interpreter: no venv, no site, no .pth
+    assert cmd[-2:] == ["172.30.0.2", "3128"]  # the proxy's address, not a name
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        (3, b"BUILDFIX-STILL-ONLINE\n"),  # the proxy is still reachable
+        (0, b"ok\n"),  # exit 0 without the marker proves nothing
+        (1, b"Traceback ...\n"),  # the probe itself broke
+        (124, b""),  # timed out
+    ],
+)
+def test_check_is_refused_unless_the_network_is_proven_gone(probe: tuple[int, bytes]) -> None:
+    client = FakeClient()
+    client.offline_probe = probe
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "still reachable" in result.error
+    assert not _test_ran(client)
+    assert result.exit_code is None and result.junit is None and result.test_results is None
+    assert client.containers.created[0].removed
 
 
 def test_required_runtime_must_be_configured() -> None:

@@ -89,14 +89,54 @@ class FakeContainers:
         self.created.append(container)
         return container
 
+    def get(self, container_id: str) -> "FakePeer":
+        for net, peers in self.client.networks.peers.items():
+            for peer in peers:
+                if peer["id"] == container_id:
+                    return FakePeer(net, peer)
+        raise NotFound(f"no container {container_id}")
+
+
+@dataclass
+class FakePeer:
+    """Another container on a network (the egress proxy), as `docker inspect` shows it."""
+
+    network: str
+    info: dict[str, Any]
+
+    @property
+    def name(self) -> str:
+        return str(self.info["name"])
+
+    @property
+    def attrs(self) -> dict[str, Any]:
+        entry = {"IPAddress": self.info["ip"], "Aliases": list(self.info.get("aliases", []))}
+        return {"Name": "/" + self.name, "NetworkSettings": {"Networks": {self.network: entry}}}
+
 
 class FakeNetwork:
     def __init__(self, client: "FakeClient", name: str) -> None:
         self.client, self.name = client, name
 
     @property
+    def id(self) -> str:
+        return self.name
+
+    @property
     def attrs(self) -> dict[str, Any]:
-        return {"Name": self.name, "Internal": self.name in self.client.networks.internal}
+        nets = self.client.networks
+        options = dict(nets.options.get(self.name, {}))
+        peers = nets.peers.get(self.name, [])
+        return {
+            "Name": self.name,
+            "Internal": self.name in nets.internal,
+            "EnableIPv6": self.name in nets.ipv6,
+            "Options": options,
+            "IPAM": {"Config": [{"Subnet": nets.subnets.get(self.name, "172.30.0.0/16")}]},
+            "Containers": {
+                p["id"]: {"Name": p["name"], "IPv4Address": f"{p['ip']}/16"} for p in peers
+            },
+        }
 
     def disconnect(self, container: FakeContainer, force: bool = False) -> None:
         self.client.events.append(f"disconnect {self.name}")
@@ -107,9 +147,28 @@ class FakeNetwork:
 class FakeNetworks:
     def __init__(self, client: "FakeClient") -> None:
         self.client = client
-        # The compose stack creates the sandbox network as an internal network.
+        # The compose stack creates the sandbox network as an internal network with an
+        # isolated gateway (the host has no address on it), and the proxy as its only peer.
         self.existing: set[str] = {"buildfix-sandbox"}
         self.internal: set[str] = {"buildfix-sandbox"}
+        self.ipv6: set[str] = set()
+        self.options: dict[str, dict[str, str]] = {
+            "buildfix-sandbox": {
+                "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+                "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+            }
+        }
+        self.subnets: dict[str, str] = {}
+        self.peers: dict[str, list[dict[str, Any]]] = {
+            "buildfix-sandbox": [
+                {
+                    "id": "proxy1",
+                    "name": "buildfix-sandbox-proxy-1",
+                    "aliases": ["sandbox-proxy"],
+                    "ip": "172.30.0.2",
+                }
+            ]
+        }
 
     def list(self, names: list[str] | None = None) -> list[FakeNetwork]:
         return [FakeNetwork(self.client, n) for n in (names or []) if n in self.existing]
@@ -149,6 +208,8 @@ class FakeAPI:
             limit = int(inner[2]) if inner[1:2] == ["-c"] else None
             data = b"" if content is None else content.encode()[:limit]
             code, output = (1, b"") if content is None else (0, data)
+        elif len(inner) > 4 and "BUILDFIX-OFFLINE" in inner[4]:
+            code, output = self.client.offline_probe  # the post-disconnect network check
         else:
             code, output = self.client.handler(inner)
         entry["exit"] = code
@@ -175,6 +236,8 @@ class FakeClient:
         self.networks = FakeNetworks(self)
         self.api = FakeAPI(self)
         self.runtimes: dict[str, Any] = {"runc": {}}
+        # What the in-container check reports after the network is disconnected.
+        self.offline_probe: tuple[int, bytes] = (0, b"BUILDFIX-OFFLINE\n")
 
     def info(self) -> dict[str, Any]:
         return {"Runtimes": dict(self.runtimes)}

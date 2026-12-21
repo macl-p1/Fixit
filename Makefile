@@ -13,7 +13,7 @@ FE_RUN := docker run --rm -u $(UID):$(GID) -e HOME=/tmp -e npm_config_cache=/tmp
 	-v $(CURDIR):/repo -w /repo/frontend node:22-alpine
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
+.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker test-docker-runsc lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -60,6 +60,9 @@ sandbox-image: ## Build the sandbox runner image and the sandbox egress proxy im
 
 test-docker: sandbox-image ## Run Docker sandbox integration and escape tests
 	$(BACKEND) $(UV) pytest -m docker -v
+
+test-docker-runsc: sandbox-image ## The same Docker tests with runner containers under gVisor (runsc)
+	$(BACKEND) BUILDFIX_TEST_RUNTIME=runsc $(UV) pytest -m docker -v
 
 lint: ## ruff check + format check + mypy
 	$(BACKEND) $(UV) ruff check . && $(UV) ruff format --check . && $(UV) mypy .

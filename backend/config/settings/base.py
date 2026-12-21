@@ -4,6 +4,7 @@ from pathlib import Path
 
 import django_stubs_ext
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 # Lets generic Django classes (e.g. ModelAdmin[User]) be subscripted at runtime.
 django_stubs_ext.monkeypatch()
@@ -134,6 +135,7 @@ REST_FRAMEWORK = {
         "retry": env("RETRY_THROTTLE_RATE", default="20/hour"),
         "webhook": env("WEBHOOK_THROTTLE_RATE", default="600/min"),
         "github": env("GITHUB_THROTTLE_RATE", default="60/min"),
+        "sandbox_runner": env("SANDBOX_RUNNER_THROTTLE_RATE", default="120/min"),
     },
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.IdCursorPagination",
     "PAGE_SIZE": 25,
@@ -210,6 +212,14 @@ SANDBOX_DEPS_SIZE = env("SANDBOX_DEPS_SIZE", default="2g")
 SANDBOX_INSTALL_TIMEOUT = env.int("SANDBOX_INSTALL_TIMEOUT", default=240)
 SANDBOX_TEST_TIMEOUT = env.int("SANDBOX_TEST_TIMEOUT", default=180)
 SHARED_WORKSPACE_DIR = env("SHARED_WORKSPACE_DIR", default="/tmp/buildfix-workspaces")  # noqa: S108
+# Phase 6.3 job API: how sandbox runs reach a sandbox host. "celery" = the sandbox worker on
+# the `sandbox` queue (today); "runner" = sandbox-runner pulls them from /api/internal/sandbox/
+# (the internal API answers 404 until this is "runner").
+SANDBOX_DISPATCH = env("SANDBOX_DISPATCH", default="celery")
+if SANDBOX_DISPATCH not in ("celery", "runner"):
+    raise ImproperlyConfigured("SANDBOX_DISPATCH must be 'celery' or 'runner'")
+SANDBOX_RUNNER_CONCURRENCY = env.int("SANDBOX_RUNNER_CONCURRENCY", default=1)  # leases per key
+SANDBOX_LEASE_SECONDS = env.int("SANDBOX_LEASE_SECONDS", default=300)  # renewed by heartbeats
 STUCK_INVESTIGATION_MINUTES = env.int("STUCK_INVESTIGATION_MINUTES", default=30)
 
 # GitHub App (SPEC §3.2). Private key: inline PEM or a file path.

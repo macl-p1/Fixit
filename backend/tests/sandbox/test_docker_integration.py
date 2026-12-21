@@ -6,6 +6,9 @@ the sandbox safe for arbitrary untrusted repositories (no gVisor or dedicated ho
 
 import contextlib
 import io
+import os
+import subprocess
+import sys
 import tarfile
 import time
 from dataclasses import replace
@@ -17,9 +20,16 @@ from apps.sandbox_service.executor import DockerExecutor, SandboxJob, SandboxLim
 pytestmark = pytest.mark.docker
 
 IMAGE = "buildfix-sandbox:py3.12"
+# `make test-docker-runsc` runs this whole module with runner containers under gVisor.
+RUNTIME = os.environ.get("BUILDFIX_TEST_RUNTIME", "runc")
+ISOLATED = {
+    "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+    "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+}
 LIMITS = SandboxLimits(
     image=IMAGE,
-    runtime="runc",
+    runtime=RUNTIME,
+    required_runtime="" if RUNTIME == "runc" else RUNTIME,
     network="buildfix-sandbox-test",
     cpus=1.0,
     memory="512m",
@@ -60,9 +70,16 @@ def docker_client():  # type: ignore[no-untyped-def]
             f"Docker, {IMAGE} or {PROXY_IMAGE} not available ({type(exc).__name__}); "
             "run `make sandbox-image`"
         )
+    if RUNTIME not in (client.info().get("Runtimes") or {}):
+        # Never skip: a missing runtime must not look like a passing gVisor run.
+        pytest.fail(f"Docker has no {RUNTIME!r} runtime registered (BUILDFIX_TEST_RUNTIME)")
     _remove(client, containers=["buildfix-test-proxy"], networks=[LIMITS.network, EGRESS])
     internal = client.networks.create(
-        LIMITS.network, driver="bridge", internal=True, labels={"buildfix.sandbox": "test"}
+        LIMITS.network,
+        driver="bridge",
+        internal=True,
+        options=ISOLATED,  # as in compose: the host has no address on the sandbox network
+        labels={"buildfix.sandbox": "test"},
     )
     client.networks.create(EGRESS, driver="bridge", labels={"buildfix.sandbox": "test"})
     proxy = client.containers.run(
@@ -159,6 +176,15 @@ def test_work_and_tmp_are_writable():
 """
 
 
+def _skip_only_if_pypi_unreachable(result) -> None:  # type: ignore[no-untyped-def]
+    """Skip only when pip really ran and couldn't reach PyPI. A refusal by the executor (setup
+    error: no proxy, wrong network, network not proven gone) is a failure, never a skip."""
+    assert result.error == "", f"the executor refused to run: {result.error}"
+    if not result.install_ok:
+        assert result.phase == "install", result
+        pytest.skip(f"no internet for the install phase: {result.output[-300:]}")
+
+
 def test_containment(docker_client) -> None:  # type: ignore[no-untyped-def]
     result = run(docker_client, {"tests/test_containment.py": CONTAINMENT_TESTS})
     assert result.install_ok and result.phase == "test"
@@ -230,8 +256,7 @@ def test_install_has_network_then_tests_do_not(docker_client) -> None:  # type: 
     result = run(
         docker_client, {"requirements.txt": "six==1.16.0\n", "test_net.py": test}, install=install
     )
-    if not result.install_ok:
-        pytest.skip(f"no internet for the install phase: {result.output[-300:]}")
+    _skip_only_if_pypi_unreachable(result)
     assert result.exit_code == 0, result.output
 
 
@@ -257,8 +282,7 @@ def test_bare_pytest_sees_installed_dependencies(docker_client) -> None:  # type
         "tests/test_pkg.py": "from pkg import OK\ndef test_ok():\n    assert OK\n",
     }
     result = run(docker_client, files, install=install, check=["pytest", "-q"])
-    if not result.install_ok:
-        pytest.skip(f"no internet for the install phase: {result.output[-300:]}")
+    _skip_only_if_pypi_unreachable(result)
     assert result.exit_code == 0, result.output
     assert result.junit == {"tests": 1, "errors": 0, "skipped": 0, "failures": 0}
 
@@ -349,9 +373,45 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _gateway(client, name: str) -> str:  # type: ignore[no-untyped-def]
-    net = client.networks.get(name)
-    return str(net.attrs["IPAM"]["Config"][0]["Gateway"])
+def _host_addresses() -> list[str]:
+    """Every non-loopback IPv4 address of this host (LAN, docker0, every bridge)."""
+    out = subprocess.run(
+        ["ip", "-4", "-o", "addr", "show"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    addrs = [line.split()[3].split("/")[0] for line in out.splitlines()]
+    return [a for a in addrs if not a.startswith("127.")]
+
+
+@contextlib.contextmanager
+def _host_listener():  # type: ignore[no-untyped-def]
+    """A service listening on the HOST (not in Docker) on every interface, like sshd or an
+    agent would on the sandbox host (S0 finding F1)."""
+    import socket
+
+    port = _free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-m", "http.server", str(port), "--bind", "0.0.0.0"],  # noqa: S104
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd="/",
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while True:  # sanity: reachable from the host itself
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
+        yield port
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_install_phase_reaches_only_the_proxy_and_the_proxy_only_pypi(docker_client) -> None:  # type: ignore[no-untyped-def]
@@ -366,6 +426,10 @@ def test_install_phase_reaches_only_the_proxy_and_the_proxy_only_pypi(docker_cli
 
     client = docker_client
     port = _free_port()
+    host_ips = _host_addresses()
+    assert len(host_ips) >= 2, host_ips  # at least the LAN/default and docker0
+    listener = _host_listener()
+    host_port = listener.__enter__()
     canary = client.containers.run(
         IMAGE,
         ["python", "-m", "http.server", "8000"],
@@ -386,15 +450,19 @@ def test_install_phase_reaches_only_the_proxy_and_the_proxy_only_pypi(docker_cli
                 time.sleep(0.2)
         canary.reload()
         canary_ip = canary.attrs["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
+        proxy = DockerExecutor(client=client, limits=LIMITS).preflight()
         sandbox = client.containers.create(
-            **container_options(LIMITS, {"buildfix.job": "net-probe-" + str(time.time_ns())})
+            **container_options(
+                LIMITS,
+                {"buildfix.job": "net-probe-" + str(time.time_ns())},
+                extra_hosts={proxy.host: proxy.ip},
+            )
         )
         sandbox.start()
         targets = {
             "tcp": [
-                [_gateway(client, LIMITS.network), port],  # the host, via this network
-                [_gateway(client, EGRESS), port],
-                [_gateway(client, "bridge"), port],  # docker0
+                *([ip, host_port] for ip in host_ips),  # a host-native service, every address
+                *([ip, port] for ip in host_ips),  # a Docker-published port, every address
                 [canary_ip, 8000],  # another container
                 ["169.254.169.254", 80],  # instance metadata
                 ["10.0.0.1", 80],
@@ -426,7 +494,10 @@ def test_install_phase_reaches_only_the_proxy_and_the_proxy_only_pypi(docker_cli
         for c in (sandbox, canary):
             if c is not None:
                 c.remove(force=True)
+        listener.__exit__(None, None, None)
 
+    host_listener = {t: r for t, r in out["tcp"].items() if t.endswith(f":{host_port}")}
+    assert len(host_listener) == len(host_ips)
     assert not [t for t, r in out["tcp"].items() if r == "OPEN"], out["tcp"]
     assert set(out["dns"].values()) == {"FAIL"}, out["dns"]
     proxy = out["proxy"]
@@ -463,3 +534,33 @@ def test_refuses_to_install_without_the_proxy(docker_client) -> None:  # type: i
     )
     assert result.phase == "setup" and "egress proxy" in result.error
     assert result.install_ok is False
+
+
+def test_refuses_an_internal_network_without_an_isolated_gateway(docker_client) -> None:  # type: ignore[no-untyped-def]
+    """F1: `internal` alone still gives the host an address on the network."""
+    name = "buildfix-sandbox-test-gw"
+    _remove(docker_client, networks=[name])
+    docker_client.networks.create(
+        name, driver="bridge", internal=True, labels={"buildfix.sandbox": "test"}
+    )
+    try:
+        result = run(
+            docker_client,
+            {"test_a.py": "def test_a():\n    pass\n"},
+            limits=replace(LIMITS, network=name),
+        )
+    finally:
+        _remove(docker_client, networks=[name])
+    assert result.phase == "setup" and "isolated" in result.error
+
+
+def test_runs_under_the_requested_runtime(docker_client) -> None:  # type: ignore[no-untyped-def]
+    """The suite really exercised the runtime it claims (gVisor reports its own kernel)."""
+    expect_gvisor = RUNTIME == "runsc"
+    test = (
+        "import os\n"
+        "def test_runtime():\n"
+        f"    assert ('gvisor' in os.uname().release) is {expect_gvisor}, os.uname().release\n"
+    )
+    result = run(docker_client, {"test_runtime.py": test})
+    assert result.error == "" and result.exit_code == 0, result.output

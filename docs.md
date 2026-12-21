@@ -4,6 +4,55 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · S1 sandbox job API (2026-12-21)
+
+**Built** (test-first): the app side of the pull-based dispatch from `phase-6.3-plan.md`. A sandbox runner on another host will claim runs over HTTPS instead of reading the `sandbox` Celery queue. Nothing uses it yet: the API answers 404 until `SANDBOX_DISPATCH=runner`, and the Celery path is unchanged until the S5 cut-over.
+- **Runner keys** (`SandboxRunnerKey`): `Bearer <key_id>.<secret>`, 256-bit secret, only a SHA-256 stored, constant-time compare, last use recorded. `manage.py runner_key create|list|revoke`; the key is printed once.
+- **`POST /api/internal/sandbox/claim/`:** clears expired leases, then locks the next run with `SKIP LOCKED` (oldest first; a patched run never while its attempt's baseline is queued or running). It returns the job (`check`, `install`, `label`, `known_failures` computed app-side), the archive's SHA-256 and size, and a single-use lease (hash stored). `204` when there's nothing to do or the key already holds `SANDBOX_RUNNER_CONCURRENCY` leases. A missing archive ends that run as a setup error, as today.
+- **`POST /api/internal/sandbox/heartbeat/`:** `{run_id, lease}` extends the lease by `SANDBOX_LEASE_SECONDS`, never past the run's time limit. Wrong run, key or lease → `409`; expired → `410`.
+- **Lease expiry:** re-queued once; the second time `error: sandbox host lost`, archive deleted, agent woken. Celery-claimed runs (no lease) are never touched.
+- Runner auth only (sessions ignored, no CSRF), excluded from the OpenAPI schema (`openapi.yaml` unchanged), bodies capped at 4 KB, throttle scope `sandbox_runner`.
+
+**Changed from the plan:**
+- The claim doesn't carry `archive_url` or `limits_version` yet. The URL comes with the storage hand-off (S3); limits stay the runner's own settings (S4). The archive digest is computed at claim time from the shared volume; S3 records it on write.
+- The result call is S2, so S1 has claim and heartbeat only.
+- `SANDBOX_DISPATCH` is new: it keeps the API off until the cut-over, so a run can't be offered by both paths.
+
+**New:** `apps/sandbox_service/{leases,runner_auth,runner_views,urls}.py`, `management/commands/runner_key.py`, migration `sandbox_service 0003_runner_job_api`, settings `SANDBOX_DISPATCH`, `SANDBOX_RUNNER_CONCURRENCY`, `SANDBOX_LEASE_SECONDS`, `SANDBOX_RUNNER_THROTTLE_RATE`. `services.run_time_limit()` now holds the per-run limit the Celery task already used. No new dependencies.
+
+**Tests:** `tests/sandbox/test_runner_api.py`, 46 tests: auth (missing, malformed, unknown, wrong, revoked, Basic scheme, session cookie ignored, off unless `runner`), claim fields and ordering, lease expiry, heartbeat errors, key command, and three PostgreSQL-only concurrency tests (a locked row is skipped; six parallel claims never share a run; a patched run isn't handed out while its baseline is being claimed). These three fail if `SKIP LOCKED` is removed. Backend on PostgreSQL 16.16: 892 passed, 0 skipped. SQLite: 869 passed, 23 skipped (PostgreSQL-only). ruff, mypy, migrations check, `git diff --check` clean.
+
+---
+
+## Phase 6.3 · S0 gVisor spike and fixes F1–F3 (2026-12-21)
+
+**S0** (details in [phase-6.3-s0-results.md](phase-6.3-s0-results.md)): gVisor `release-20261214.0` was installed on the dev machine from the pinned official release (SHA-512 verified) and registered with Docker as `runsc` by the owner. The executor's install-then-disconnect flow cuts networking under gVisor: tunnels opened during install die at the disconnect. It found three problems, fixed test-first:
+- **F1 (also affected `runc`).** An `internal` network still gave the host an address (its gateway), so a service listening on the host was reachable from the install phase. The sandbox network now uses `gateway_mode_ipv4/ipv6=isolated` (Compose), and the executor refuses networks without it.
+- **F2 (gVisor).** Docker's embedded DNS doesn't work, so the proxy name didn't resolve and every install was refused. The executor now pins the proxy's address in `/etc/hosts` (`extra_hosts`). The address comes from the single container with that name or alias on the sandbox network, inside its subnet; otherwise the run is refused. The egress policy is unchanged.
+- **F3 (gVisor).** After a disconnect the interface stays visible inside the sandbox. An in-container probe now runs after the disconnect, using the image's `python -I -S` so no venv or `.pth` code loads. It must fail to reach the proxy and print an exact marker, or the check is refused.
+
+**Changed:**
+- `executor.py`: `preflight()` returns a `ProxyAddress`; `container_options(..., extra_hosts=)`; `PROBE_PYTHON`, the offline probe.
+- `infra/docker-compose.yml`: the isolated gateway.
+- `Makefile`: `make test-docker-runsc`.
+- Docker tests:
+  - runtime from `BUILDFIX_TEST_RUNTIME`, which fails rather than skips if that runtime is missing;
+  - an isolated-gateway fixture;
+  - a host-native listener probed on every host address (6);
+  - a refusal of a non-isolated network;
+  - a check of the runtime in use;
+  - `pip` tests that fail, rather than skip, when the executor refuses.
+- The diagnosis agent, the validation policy and the CI workflow are unchanged.
+
+**Tests:**
+- Unit: 18 new or updated executor tests (fake Docker).
+- Docker: 16/16 under `runc` (51 s) and 16/16 under `runsc` (104 s), no skips.
+- Backend on PostgreSQL 16.16: 830 passed, 0 skipped. SQLite: 810 passed, 20 skipped (PostgreSQL-only).
+- Lint and types clean.
+- The dev stack was recreated on the isolated network, and a real job ran through the restricted sandbox worker.
+
+---
+
 ## Security hardening: P0/P1 from the audit (2026-12-21)
 
 **Built** (from the read-only audit; owner-approved, including the new proxy container):

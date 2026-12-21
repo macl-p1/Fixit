@@ -1,0 +1,206 @@
+"""Handing sandbox runs to sandbox hosts through the internal job API (Phase 6.3, SPEC §3.6).
+
+A runner claims one queued run at a time and gets a lease: a random token of which only a
+hash is stored. It keeps the lease alive with heartbeats and (S2) posts the result with it.
+Ordering is today's: oldest first, and a patched run is never handed out while its attempt's
+baseline is queued or running. ``known_failures`` is computed here, on the app side, exactly
+as the Celery worker computes it. A lease that runs out puts the run back in the queue once;
+the second time the run ends as ``error: sandbox host lost``, which the agent never counts as
+a pass.
+"""
+
+import hashlib
+import hmac
+import secrets
+from datetime import datetime, timedelta
+from functools import partial
+from typing import Any
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Q
+from django.utils import timezone
+
+from .executor import SandboxResult
+from .models import RunKind, RunStatus, SandboxRun, SandboxRunnerKey
+from .services import _save, archive_path, baseline_failures, delete_archive, run_time_limit
+from .tasks import resume_agent
+
+MAX_CLAIMS = 2  # the first claim plus one re-queue after a lost host
+HOST_LOST = "sandbox host lost"
+_ARCHIVE_ATTEMPTS = 10  # runs with a missing archive skipped per claim before giving up
+
+
+class LeaseConflict(Exception):
+    """Not this runner's run, not running, or the wrong lease."""
+
+
+class LeaseExpired(Exception):
+    """The lease (or the run's deadline) has passed."""
+
+
+def run_deadline_seconds() -> int:
+    """The longest a run may hold a lease in total, heartbeats included."""
+    return run_time_limit()
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _lease_fields_cleared(run: SandboxRun) -> None:
+    run.leased_by = None
+    run.lease_hash = ""
+    run.lease_expires_at = None
+
+
+def release_expired_leases(now: datetime | None = None) -> int:
+    """Re-queue (once) or fail the API-leased runs whose lease has run out."""
+    now = now or timezone.now()
+    released = 0
+    with transaction.atomic():
+        expired = (
+            SandboxRun.objects.select_for_update(skip_locked=True)
+            .filter(status=RunStatus.RUNNING, lease_expires_at__lt=now)
+            .exclude(lease_hash="")
+        )
+        for run in expired:
+            _lease_fields_cleared(run)
+            if run.claim_count < MAX_CLAIMS:
+                run.status = RunStatus.QUEUED
+                run.started_at = None
+                run.image = ""
+            else:
+                run.status = RunStatus.ERROR
+                run.error = HOST_LOST
+                run.finished_at = now
+                archive, inv_id = run.archive, run.investigation_id
+                transaction.on_commit(partial(delete_archive, archive))
+                transaction.on_commit(partial(resume_agent, inv_id))
+            run.save(
+                update_fields=[
+                    "status",
+                    "started_at",
+                    "image",
+                    "error",
+                    "finished_at",
+                    "leased_by",
+                    "lease_hash",
+                    "lease_expires_at",
+                ]
+            )
+            released += 1
+    return released
+
+
+def _digest(name: str) -> tuple[str, int]:
+    path = archive_path(name)
+    with path.open("rb") as fh:
+        digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    return digest, path.stat().st_size
+
+
+def _claimable() -> Any:
+    baseline_pending = SandboxRun.objects.filter(
+        investigation=OuterRef("investigation"),
+        run_number=OuterRef("run_number"),
+        attempt_number=OuterRef("attempt_number"),
+        kind=RunKind.BASELINE,
+        status__in=(RunStatus.QUEUED, RunStatus.RUNNING),
+    )
+    return (
+        SandboxRun.objects.select_for_update(skip_locked=True)
+        .filter(status=RunStatus.QUEUED)
+        .exclude(Q(kind=RunKind.PATCHED) & Exists(baseline_pending))
+        .order_by("created_at", "pk")
+    )
+
+
+def claim_next(key: SandboxRunnerKey, now: datetime | None = None) -> dict[str, Any] | None:
+    """Lease the next run to ``key``, or None if there's nothing for it to do."""
+    release_expired_leases(now)
+    now = now or timezone.now()
+    with transaction.atomic():
+        # One claim at a time per key, so two parallel claims can't both pass the limit.
+        SandboxRunnerKey.objects.select_for_update().get(pk=key.pk)
+        active = (
+            SandboxRun.objects.filter(leased_by=key, status=RunStatus.RUNNING)
+            .exclude(lease_hash="")
+            .count()
+        )
+        if active >= settings.SANDBOX_RUNNER_CONCURRENCY:
+            return None
+        for _ in range(_ARCHIVE_ATTEMPTS):
+            run = _claimable().first()
+            if run is None:
+                return None
+            try:
+                sha256, size = _digest(run.archive)
+            except (OSError, ValueError) as exc:
+                _save(
+                    run, SandboxResult(phase="setup", error=f"workspace archive unavailable: {exc}")
+                )
+                inv_id = run.investigation_id
+                transaction.on_commit(partial(resume_agent, inv_id))
+                continue
+            lease = secrets.token_urlsafe(32)
+            run.status = RunStatus.RUNNING
+            run.started_at = now
+            run.image = settings.SANDBOX_IMAGE
+            run.leased_by = key
+            run.lease_hash = _hash(lease)
+            run.lease_expires_at = now + timedelta(seconds=settings.SANDBOX_LEASE_SECONDS)
+            run.claim_count += 1
+            run.archive_sha256 = sha256
+            run.archive_size = size
+            run.save(
+                update_fields=[
+                    "status",
+                    "started_at",
+                    "image",
+                    "leased_by",
+                    "lease_hash",
+                    "lease_expires_at",
+                    "claim_count",
+                    "archive_sha256",
+                    "archive_size",
+                ]
+            )
+            inv_id, run_number = run.investigation_id, run.run_number
+            return {
+                "run_id": run.pk,
+                "lease": lease,
+                "lease_expires_at": run.lease_expires_at,
+                "label": (f"inv-{inv_id}-run-{run_number}-attempt-{run.attempt_number}-{run.kind}"),
+                "check": list(run.check_command),
+                "install": [list(c) for c in run.install_commands],
+                "known_failures": (
+                    baseline_failures(inv_id, run_number) if run.kind == RunKind.PATCHED else None
+                ),
+                "archive_sha256": sha256,
+                "archive_size": size,
+            }
+    return None
+
+
+def heartbeat(
+    key: SandboxRunnerKey, run_id: int, lease: str, now: datetime | None = None
+) -> datetime:
+    """Extend a lease. Never past the run's overall deadline."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        run = (
+            SandboxRun.objects.select_for_update()
+            .filter(pk=run_id, leased_by=key, status=RunStatus.RUNNING)
+            .exclude(lease_hash="")
+            .first()
+        )
+        if run is None or not hmac.compare_digest(_hash(lease), run.lease_hash):
+            raise LeaseConflict
+        deadline = (run.started_at or now) + timedelta(seconds=run_deadline_seconds())
+        if run.lease_expires_at is None or run.lease_expires_at <= now or deadline <= now:
+            raise LeaseExpired
+        renewed = now + timedelta(seconds=settings.SANDBOX_LEASE_SECONDS)
+        run.lease_expires_at = min(renewed, deadline)
+        run.save(update_fields=["lease_expires_at"])
+        return run.lease_expires_at

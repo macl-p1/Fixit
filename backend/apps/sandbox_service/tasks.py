@@ -3,17 +3,10 @@
 from typing import Any
 
 from celery import shared_task
-from django.conf import settings
 
-from .services import Executor, execute_pending_runs, mark_unrun_as_error
+from .services import Executor, execute_pending_runs, mark_unrun_as_error, run_time_limit
 
-# Per run: install + check + the isolated re-run of new failures (capped) + slack.
-_LIMIT = (
-    settings.SANDBOX_INSTALL_TIMEOUT
-    + settings.SANDBOX_TEST_TIMEOUT
-    + min(settings.SANDBOX_TEST_TIMEOUT, 300)
-    + 120
-)
+_LIMIT = run_time_limit()
 
 
 def get_executor() -> Executor:

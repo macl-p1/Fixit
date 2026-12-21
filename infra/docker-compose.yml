@@ -23,11 +23,17 @@ x-backend: &backend
 networks:
   default: {}
   # Sandbox containers (started by sandbox-worker) join only this network, and only while
-  # dependencies install. `internal`: no route to the host, other networks, instance metadata
-  # or the internet. Its one other member is sandbox-proxy (CONNECT to PyPI only).
+  # dependencies install. `internal`: no route to other networks, instance metadata or the
+  # internet. Its one other member is sandbox-proxy (CONNECT to PyPI only).
   sandbox:
     name: buildfix-sandbox
     internal: true
+    # Isolated gateway: the host gets no address on this network, so services listening on
+    # the host aren't reachable from sandbox containers (`internal` alone doesn't stop that).
+    # The sandbox worker refuses to run without it.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
     labels:
       buildfix.sandbox: "1"
   # The proxy's way out. Nothing else is attached to it.

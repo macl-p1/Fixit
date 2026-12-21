@@ -27,5 +27,6 @@ urlpatterns = [
     path("github/install/", InstallView.as_view(), name="github-install"),
     path("github/callback/", CallbackView.as_view(), name="github-callback"),
     path("webhooks/github/", GitHubWebhookView.as_view(), name="github-webhook"),
+    path("internal/sandbox/", include("apps.sandbox_service.urls")),
     path("", include(router.urls)),
 ]

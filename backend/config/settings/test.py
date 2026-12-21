@@ -27,6 +27,7 @@ REST_FRAMEWORK = {
         "retry": "100/min",
         "webhook": "1000/min",
         "github": "1000/min",
+        "sandbox_runner": "10000/min",
     },
 }
 AGENT_CHECKPOINTER = "memory"
