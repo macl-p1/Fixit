@@ -146,6 +146,8 @@ services:
       BUILDFIX_RUNNER_ALLOW_HTTP: "1"   # dev only: the api is on the compose network
       BUILDFIX_RUNNER_CONCURRENCY: "1"
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-buildfix-sandbox:py3.12}
+      # runc by default; `make up-gvisor` (or both set to runsc in .env) runs sandbox containers
+      # under gVisor and refuses to run without it. Production always requires runsc.
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runc}
       SANDBOX_REQUIRED_RUNTIME: ${SANDBOX_REQUIRED_RUNTIME:-}
       SANDBOX_NETWORK: buildfix-sandbox
@@ -161,6 +163,19 @@ services:
       - ../backend:/app
       - /app/.venv
       - /var/run/docker.sock:/var/run/docker.sock
+    # The runner itself (not the sandbox containers it starts, which have their own limits):
+    # archives are held in memory, up to the runner's 400 MiB cap.
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 256
+    healthcheck:
+      # Liveness, not just "process up": the runner loop and successful API calls stamp a
+      # health file; unhealthy if the loop stalls or the API hasn't answered for 5 minutes.
+      test: ["CMD", "python", "-m", "sandbox_runner", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     restart: unless-stopped
     depends_on:
       api:

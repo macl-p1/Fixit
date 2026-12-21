@@ -27,6 +27,7 @@ from apps.sandbox_service.result_schema import result_payload
 
 from .api import ApiError, Claim, LeaseLost
 from .config import RunnerConfig
+from .health import Health
 
 logger = logging.getLogger("sandbox_runner")
 
@@ -50,12 +51,18 @@ class Runner:
         *,
         docker: Any = None,
         download: Callable[..., bytes] = download_archive,
+        health: Health | None = None,
     ) -> None:
         self.config = config
         self.api = api
         self.executor = executor
         self.docker = docker if docker is not None else getattr(executor, "client", None)
         self.download = download
+        self.health = health
+
+    def _api_ok(self) -> None:
+        if self.health is not None:
+            self.health.api_ok()
 
     # --- containers -------------------------------------------------------------------------
 
@@ -90,6 +97,7 @@ class Runner:
         while not done.wait(self.config.heartbeat_seconds):
             try:
                 self.api.heartbeat(claim)
+                self._api_ok()
             except LeaseLost:
                 logger.warning("run %s: lease lost; stopping its containers", claim.run_id)
                 lost.set()
@@ -143,6 +151,7 @@ class Runner:
                 time.sleep(delay)
                 delay = min(delay * 2, self.config.max_backoff_seconds)
                 continue
+            self._api_ok()
             logger.info("run %s: result accepted (%s)", claim.run_id, status)
             return "posted"
 
@@ -167,6 +176,7 @@ class Runner:
 
     def poll_once(self) -> bool:
         claim = self.api.claim()
+        self._api_ok()
         if claim is None:
             return False
         self.process(claim)
@@ -180,6 +190,8 @@ class Runner:
             max_workers=self.config.concurrency, thread_name_prefix="sandbox-job"
         ) as pool:
             while not stop.is_set():
+                if self.health is not None:
+                    self.health.loop()
                 running = {f for f in running if not f.done()}
                 if len(running) >= self.config.concurrency:
                     concurrent.futures.wait(
@@ -202,6 +214,7 @@ class Runner:
                         break
                     continue
                 failures = 0
+                self._api_ok()
                 if claim is None:
                     if wait(self.config.poll_seconds):
                         break

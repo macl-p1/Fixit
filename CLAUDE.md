@@ -47,6 +47,7 @@ From the repo root; `make help` lists everything. Needs Docker, make, and `uv` o
 
 ```bash
 make up            # compose: postgres, redis, api, worker, beat, sandbox-runner (creates .env, .runner.env)
+make up-gvisor     # same, but sandbox containers run under (and require) gVisor runsc; refuses if not registered
 make down / logs / ps
 make migrate       # migrate inside the api container
 make shell         # Django shell in the api container

@@ -2,6 +2,8 @@
 
 --check-config   validate the environment (no app secrets present, key readable) and exit
 --once           claim and run at most one job, then exit
+--health         Docker's healthcheck: is the running runner's loop alive and the API answering?
+                 Reads only the health file (BUILDFIX_RUNNER_HEALTH_FILE); needs no key.
 """
 
 import argparse
@@ -25,7 +27,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sandbox-runner")
     parser.add_argument("--check-config", action="store_true")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--health", action="store_true")
     args = parser.parse_args(argv)
+    if args.health:
+        from .health import DEFAULT_PATH, check
+
+        ok, reason = check(os.environ.get("BUILDFIX_RUNNER_HEALTH_FILE") or DEFAULT_PATH)
+        print(reason, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
     try:
         config = load_config(os.environ)
     except ConfigError as exc:
@@ -43,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     from apps.sandbox_service.executor import DockerExecutor
 
     from .api import RunnerApi
+    from .health import Health
     from .runner import Runner
 
     executor = DockerExecutor()
@@ -51,8 +61,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("sandbox_runner").error("preflight failed: %s", exc)
         return 3
-    runner = Runner(config, RunnerApi(config.api_url, config.key), executor)
+    health = Health(config.health_file, config)
+    runner = Runner(config, RunnerApi(config.api_url, config.key), executor, health=health)
     runner.sweep()
+    health.start()
     logging.getLogger("sandbox_runner").info(
         "ready: api %s, concurrency %d, runtime %s",
         config.api_url,

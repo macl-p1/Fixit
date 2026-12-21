@@ -62,6 +62,7 @@ class RunnerConfig:
     post_retry_seconds: float = 300.0
     sweep: bool = True
     allow_http: bool = False
+    health_file: str = "/tmp/buildfix-runner-health.json"  # noqa: S108 - private tmpfs
 
 
 def forbidden_env(environ: Mapping[str, str]) -> list[str]:
@@ -143,6 +144,13 @@ def _read_key(environ: Mapping[str, str]) -> str:
     return key
 
 
+def _health_file(environ: Mapping[str, str]) -> str:
+    path = environ.get("BUILDFIX_RUNNER_HEALTH_FILE") or "/tmp/buildfix-runner-health.json"  # noqa: S108
+    if not path.startswith("/") or "\x00" in path:
+        raise ConfigError("BUILDFIX_RUNNER_HEALTH_FILE must be an absolute path")
+    return path
+
+
 def load_config(environ: Mapping[str, str]) -> RunnerConfig:
     bad = forbidden_env(environ)
     if bad:
@@ -179,4 +187,5 @@ def load_config(environ: Mapping[str, str]) -> RunnerConfig:
         post_retry_seconds=_number(environ, "BUILDFIX_RUNNER_POST_RETRY_SECONDS", 300, 1, 3600),
         sweep=_flag(environ, "BUILDFIX_RUNNER_SWEEP", True),
         allow_http=allow_http,
+        health_file=_health_file(environ),
     )

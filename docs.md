@@ -4,6 +4,50 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · sandbox-runner healthcheck, dev limits, dev gVisor option (2026-12-21)
+
+**Built** (test-first, on top of the committed S5/S7 design, which is unchanged). There is no Celery sandbox worker, no `sandbox` queue and no dispatch switch.
+
+**1. Healthcheck.** It checks that the runner is actually working, not just that its process is up.
+- The runner loop stamps a small health file (`BUILDFIX_RUNNER_HEALTH_FILE`, default `/tmp/buildfix-runner-health.json`) on every pass. Every successful API call (claim, lease heartbeat, result post) stamps "API OK".
+- `python -m sandbox_runner --health` reads only that file: no key, no Docker, no Django. It is unhealthy when:
+  - the file is missing or malformed;
+  - the loop hasn't passed for `3 × max(poll, backoff) + 30` s (210 s by default);
+  - the API hasn't answered for `max(300, 3 × backoff)` s, counted from startup if it never answered.
+- The file carries these limits, and the check clamps them to 3 hours, so a corrupt file can't make a dead runner look healthy.
+- Writes are atomic (temp file, then rename), the file holds no secrets, and a restart resets it.
+- Both Compose files (dev and the sandbox host) run it every 30 s, with a 10 s timeout, 3 retries and a 60 s start period.
+
+**2. Dev runner limits:** `mem_limit 1g`, `memswap_limit 1g` (no swap) and `pids_limit 256` for the runner itself, matching the sandbox host. Sandbox containers keep their own per-run limits.
+
+**3. Dev gVisor option:** `make up-gvisor` runs the dev stack with `SANDBOX_RUNTIME=runsc` and `SANDBOX_REQUIRED_RUNTIME=runsc`. It first checks that Docker has runsc registered, and if not it refuses without starting anything. Setting both variables in `.env` does the same, persistently. Plain `make up` keeps runc and doesn't require runsc. Production (`docker-compose.sandbox.yml`) still requires runsc through literal values that nothing can override.
+
+**Live checks on the dev stack:**
+- Under `make up-gvisor`, the runner reported healthy.
+- A real queued run (pip install through the proxy, one passing and one failing test) went claim → verified download → gVisor run → posted result in 9 s:
+  - `test_calc.py::test_bad` failed and `test_ok` passed;
+  - the lease was cleared, the archive deleted and no containers were left;
+  - the test row was removed afterwards.
+- Back on `make up` (runc), the runner was healthy again.
+- With the api stopped, the runner turned unhealthy after 381 s (the 300 s API limit plus 3 × 30 s retries). After the api restarted it was healthy again in 61 s.
+
+**New:**
+- `sandbox_runner/health.py`;
+- `--health` on the runner and the `health_file` setting (absolute path only);
+- `make up-gvisor`;
+- `tests/runner/test_health.py` (19 tests);
+- 9 more tests in `tests/test_sandbox_cutover.py`: the healthcheck in both Compose files, the dev limits, runc as the dev default, production's literal runsc, and `up-gvisor` (dry run, plus refusing without runsc).
+
+**Tests:**
+- PostgreSQL 16: 1243 passed, 24 skipped (host-only). SQLite: 1239 passed, 28 skipped.
+- `make test-docker`: 17/17. `make test-docker-runsc`: 17/17. Both include the real runner end-to-end test.
+- Runner, validation-workflow (fake runner) and result tests: 206 passed.
+- ruff, mypy, `make lint-sh`, the migration check, the OpenAPI diff (unchanged) and `git diff --check` are all clean.
+
+**Limitation:** Docker Compose marks an unhealthy container but doesn't restart it, since `restart: unless-stopped` acts only on exit. The status is visible in `docker ps`, and on the sandbox host it is for alarms (S8). A stalled runner is not killed automatically.
+
+---
+
 ## Phase 6.3 · S7 sandbox host bootstrap (2026-12-21)
 
 **Built:** everything the dedicated sandbox host needs, ready to apply but not run on a real host yet. The real-host half of S7 (running the containment suite there) happens in S9, after S8 creates the host.

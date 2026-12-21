@@ -5,7 +5,10 @@ sandbox-runner is the only service with the Docker socket, and its environment h
 but its runner key and sandbox limits (no database, Redis, OpenAI, GitHub or Django secrets).
 """
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -168,3 +171,101 @@ def test_runner_key_file_is_git_ignored() -> None:
         check=False,
     )
     assert out.returncode == 0
+
+
+# --- runner healthcheck, dev limits, the dev gVisor option ------------------------------------
+
+HEALTH_TEST = ["CMD", "python", "-m", "sandbox_runner", "--health"]
+SANDBOX_COMPOSE = ROOT / "infra" / "docker-compose.sandbox.yml"
+
+
+def _seconds(value: str) -> float:
+    match = re.fullmatch(r"(\d+)(s|m)", value)
+    assert match, value
+    return int(match.group(1)) * (60 if match.group(2) == "m" else 1)
+
+
+@pytest.mark.parametrize("compose_file", [COMPOSE, SANDBOX_COMPOSE])
+def test_runner_has_a_meaningful_healthcheck(compose_file: Path) -> None:
+    runner = yaml.safe_load(compose_file.read_text())["services"]["sandbox-runner"]
+    check = runner["healthcheck"]
+    assert check["test"] == HEALTH_TEST  # the runner's own liveness file, not just "process up"
+    assert _seconds(check["interval"]) <= 60
+    assert _seconds(check["timeout"]) <= 30
+    assert int(check["retries"]) >= 2
+    assert _seconds(check["start_period"]) >= 30  # preflight + startup sweep
+    assert runner["restart"] == "unless-stopped"
+
+
+def test_dev_runner_has_memory_and_pid_limits() -> None:
+    runner = services()["sandbox-runner"]
+    assert runner["mem_limit"] == "1g"
+    assert runner["memswap_limit"] == runner["mem_limit"]  # no swap on top
+    assert runner["pids_limit"] == 256
+
+
+def test_dev_runner_defaults_to_runc_and_does_not_require_runsc() -> None:
+    env = env_of(services()["sandbox-runner"])
+    assert env["SANDBOX_RUNTIME"] == "${SANDBOX_RUNTIME:-runc}"
+    assert env["SANDBOX_REQUIRED_RUNTIME"] == "${SANDBOX_REQUIRED_RUNTIME:-}"
+
+
+def test_production_requires_runsc_with_no_override() -> None:
+    env = yaml.safe_load(SANDBOX_COMPOSE.read_text())["services"]["sandbox-runner"]["environment"]
+    assert env["SANDBOX_RUNTIME"] == "runsc"
+    assert env["SANDBOX_REQUIRED_RUNTIME"] == "runsc"  # literals: no ${...} to override them
+
+
+def _make_dry_run(target: str) -> str:
+    proc = subprocess.run(
+        ["make", "-n", target],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_up_gvisor_requires_runsc_registered_and_pins_both_settings() -> None:
+    out = _make_dry_run("up-gvisor")
+    lines = out.splitlines()
+    check = next(i for i, line in enumerate(lines) if "Runtimes" in line)
+    start = next(i for i, line in enumerate(lines) if " up -d" in line)
+    assert check < start  # refuse before starting anything
+    assert "SANDBOX_RUNTIME=runsc" in lines[start]
+    assert "SANDBOX_REQUIRED_RUNTIME=runsc" in lines[start]
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_plain_up_keeps_the_runc_default() -> None:
+    out = _make_dry_run("up")
+    assert "runsc" not in out
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_up_gvisor_refuses_and_starts_nothing_without_runsc(tmp_path: Path) -> None:
+    log = tmp_path / "docker.log"
+    fake = tmp_path / "docker"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case "$1" in info) echo \'{"runc":{"path":"runc"}}\' ;; esac\n'
+    )
+    fake.chmod(0o755)
+    proc = subprocess.run(
+        ["make", "-o", "env", "up-gvisor"],  # -o env: never touch the real .env here
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    )
+    assert proc.returncode != 0
+    assert "no runsc runtime registered" in proc.stderr
+    calls = log.read_text().splitlines()
+    assert calls and all(c.startswith("info") for c in calls)  # no compose, nothing started

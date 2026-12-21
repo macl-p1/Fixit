@@ -88,6 +88,14 @@ services:
     pids_limit: 256
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      # Liveness, not just "process up": the runner loop and successful API calls stamp a
+      # health file; unhealthy if the loop stalls or the API hasn't answered for 5 minutes.
+      test: ["CMD", "python", "-m", "sandbox_runner", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     restart: unless-stopped
     stop_grace_period: 60s
     logging: *logging
