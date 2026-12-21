@@ -188,6 +188,10 @@ BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY = env.int("BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY",
 AGENT_MAX_TOOL_CALLS = env.int("AGENT_MAX_TOOL_CALLS", default=15)
 AGENT_MAX_LOG_BYTES = env.int("AGENT_MAX_LOG_BYTES", default=5 * 1024 * 1024)
 AGENT_MAX_TARBALL_BYTES = env.int("AGENT_MAX_TARBALL_BYTES", default=100 * 1024 * 1024)
+# A workspace archive is the extracted (uncompressed) repository: allow 4x the tarball cap.
+SANDBOX_ARCHIVE_MAX_BYTES = env.int(
+    "SANDBOX_ARCHIVE_MAX_BYTES", default=4 * AGENT_MAX_TARBALL_BYTES
+)
 AGENT_TIMEOUT_SECONDS = env.int("AGENT_TIMEOUT_SECONDS", default=600)
 AGENT_CHECKPOINTER = env("AGENT_CHECKPOINTER", default="postgres")  # "postgres" or "memory"
 AGENT_WORKSPACE_DIR = env("AGENT_WORKSPACE_DIR", default="") or None
@@ -220,6 +224,24 @@ if SANDBOX_DISPATCH not in ("celery", "runner"):
     raise ImproperlyConfigured("SANDBOX_DISPATCH must be 'celery' or 'runner'")
 SANDBOX_RUNNER_CONCURRENCY = env.int("SANDBOX_RUNNER_CONCURRENCY", default=1)  # leases per key
 SANDBOX_LEASE_SECONDS = env.int("SANDBOX_LEASE_SECONDS", default=300)  # renewed by heartbeats
+# Workspace archives for sandbox-runner (Phase 6.3 S3). "local" = SHARED_WORKSPACE_DIR, served by
+# the app through signed URLs (dev); "s3" = a versioned bucket, presigned GETs pinned to the
+# object version (needs SANDBOX_DISPATCH=runner: the Celery sandbox worker reads local files).
+SANDBOX_ARCHIVE_STORAGE = env("SANDBOX_ARCHIVE_STORAGE", default="local")
+SANDBOX_ARCHIVE_URL_SECONDS = env.int("SANDBOX_ARCHIVE_URL_SECONDS", default=600)
+SANDBOX_ARCHIVE_BASE_URL = env("SANDBOX_ARCHIVE_BASE_URL", default="")  # "" = the claim's host
+SANDBOX_ARCHIVE_BUCKET = env("SANDBOX_ARCHIVE_BUCKET", default="")
+SANDBOX_ARCHIVE_PREFIX = env("SANDBOX_ARCHIVE_PREFIX", default="handoff/")
+SANDBOX_ARCHIVE_KMS_KEY_ID = env("SANDBOX_ARCHIVE_KMS_KEY_ID", default="")
+SANDBOX_ARCHIVE_REGION = env("SANDBOX_ARCHIVE_REGION", default="")
+if SANDBOX_ARCHIVE_STORAGE not in ("local", "s3"):
+    raise ImproperlyConfigured("SANDBOX_ARCHIVE_STORAGE must be 'local' or 's3'")
+if SANDBOX_ARCHIVE_STORAGE == "s3" and (SANDBOX_DISPATCH != "runner" or not SANDBOX_ARCHIVE_BUCKET):
+    raise ImproperlyConfigured(
+        "SANDBOX_ARCHIVE_STORAGE=s3 needs SANDBOX_DISPATCH=runner and a bucket"
+    )
+if not 60 <= SANDBOX_ARCHIVE_URL_SECONDS <= 600:
+    raise ImproperlyConfigured("SANDBOX_ARCHIVE_URL_SECONDS must be between 60 and 600")
 STUCK_INVESTIGATION_MINUTES = env.int("STUCK_INVESTIGATION_MINUTES", default=30)
 
 # GitHub App (SPEC §3.2). Private key: inline PEM or a file path.

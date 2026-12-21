@@ -26,7 +26,9 @@ backend/                    Django project (uv-managed, Python 3.12)
     sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
                             install.py, tasks.py, SandboxRun model; Phase 6.3 job API: leases.py,
                             runner_auth.py, runner_views.py (/api/internal/sandbox/, runner key only),
-                            result_schema.py (posted results are untrusted: strict checks)
+                            result_schema.py (posted results are untrusted: strict checks),
+                            handoff.py (archive storage: local signed URLs / S3 version-pinned),
+                            archive_download.py (runner-side verified download, stdlib only)
   tests/                    pytest suite + factories.py
 sandbox-images/             runner image(s) for the sandbox (python3.12/) and the PyPI-only egress
                             proxy (egress-proxy/) that is the sandbox network's only way out
@@ -67,7 +69,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.
 5. **Every patch passes the patch rules (SPEC §3.5), `git apply --check`, and sandbox validation before a PR.** Validation for pytest checks is the test-failure diff (SPEC §3.6, `validation_policy.py`): only `passed` and `passed_with_preexisting_failures` open a PR. Never accept on exit codes or counts alone, never treat a missing report as an empty suite, and never map `passed_with_preexisting_failures` to `passed`. Every accepted status needs the claimed targets reproduced in a readable baseline; tests may not disappear; potentially flaky new failures are `inconclusive`; patches may not add pytest hooks, `pytest_plugins` or test-selection settings.
-   Outbound HTTP goes through the allowlisted GitHub client or the OpenAI SDK only; downloads are size-capped.
+   Outbound HTTP goes through the allowlisted GitHub client, the OpenAI SDK, the S3 client in `sandbox_service/handoff.py` (archive hand-off) or the runner's `archive_download.py` (allowlisted origins, no redirects) only; downloads are size-capped and archives verified by SHA-256 before use.
 6. **Logs and test output are redacted** before reaching the LLM, DB or app logs.
 7. **Tenant isolation:** API querysets go through `OrgScopedMixin` / `scope_to_user`. Never fetch by a URL id without scoping.
 8. **Status changes only via `apps/investigations/status.transition()`**, which validates the edge, persists a `StatusChange`, and enforces the 3-attempt limit. Every investigation ends in `completed`, `failed` or `unable_to_fix`.

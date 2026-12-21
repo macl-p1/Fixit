@@ -1,26 +1,41 @@
 """A stand-in for sandbox-runner (Phase 6.3) that drives the real internal job API.
 
-It claims runs over HTTP (Django's test client), checks the archive's SHA-256 against the
-claim, runs the job with a given executor (fake or scripted), and posts the result with its
-lease, exactly as the real runner will. The archive is read from the shared folder by the
-run's name because the download URL arrives with the storage step (S3).
+It claims runs over HTTP (Django's test client), downloads the archive through the claim's
+signed URL with the runner's own downloader (allowlisted origin, no redirects, size and
+SHA-256 checked before anything uses the bytes), runs the job with a given executor (fake or
+scripted), and posts the result with its lease, exactly as the real runner will.
 """
 
-import hashlib
 from typing import Any
+from urllib.parse import urlsplit
 
 from django.test import override_settings
 from rest_framework.test import APIClient
 
+from apps.sandbox_service.archive_download import HttpResponse, download_archive
 from apps.sandbox_service.executor import SandboxJob
-from apps.sandbox_service.models import SandboxRun
 from apps.sandbox_service.result_schema import result_payload
 from apps.sandbox_service.runner_auth import create_runner_key
-from apps.sandbox_service.services import archive_path
 
 CLAIM = "/api/internal/sandbox/claim/"
 HEARTBEAT = "/api/internal/sandbox/heartbeat/"
 RESULT = "/api/internal/sandbox/result/"
+
+
+MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
+
+
+def client_transport(client: APIClient) -> Any:
+    """A downloader transport over Django's test client, without the runner's credentials."""
+
+    def get(url: str, timeout: float) -> HttpResponse:
+        parts = urlsplit(url)
+        resp = client.get(f"{parts.path}?{parts.query}")
+        body = resp.streaming_content if resp.streaming else [resp.content]
+        headers = {k: v for k, v in resp.items()}
+        return HttpResponse(resp.status_code, headers, body)
+
+    return get
 
 
 class FakeRunner:
@@ -39,9 +54,14 @@ class FakeRunner:
         assert resp.status_code == 200, resp.content
         claim = resp.json()
         self.claims.append(claim)
-        data = archive_path(SandboxRun.objects.get(pk=claim["run_id"]).archive).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == claim["archive_sha256"]
-        assert len(data) == claim["archive_size"]
+        data = download_archive(
+            claim["archive_url"],
+            sha256=claim["archive_sha256"],
+            size=claim["archive_size_bytes"],
+            allowed_origins=["http://testserver"],
+            max_bytes=MAX_ARCHIVE_BYTES,
+            transport=client_transport(APIClient()),
+        )
         beat = self.client.post(
             HEARTBEAT, {"run_id": claim["run_id"], "lease": claim["lease"]}, format="json"
         )

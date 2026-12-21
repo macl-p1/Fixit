@@ -55,12 +55,22 @@ def write_archive(root: Path, *, investigation_id: int, run_number: int, label: 
             if path.is_file() and not path.is_symlink():
                 tar.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
     tmp.replace(target)  # atomic: the sandbox never sees a half-written archive
+    from .handoff import LocalStorage, get_storage
+
+    storage = get_storage()
+    if not isinstance(storage, LocalStorage):  # S3: upload, then drop the local copy
+        try:
+            storage.put(name, target)
+        finally:
+            target.unlink(missing_ok=True)
     return name
 
 
 def delete_archive(name: str) -> None:
+    from .handoff import get_storage
+
     with contextlib.suppress(ValueError):  # an unsafe name was never written
-        archive_path(name).unlink(missing_ok=True)
+        get_storage().delete(name)
 
 
 def _save(run: SandboxRun, result: SandboxResult) -> None:

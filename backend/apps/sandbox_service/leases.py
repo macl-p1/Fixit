@@ -22,8 +22,9 @@ from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from .executor import SandboxResult
+from .handoff import ArchiveUnavailable, get_storage
 from .models import RunKind, RunStatus, SandboxRun, SandboxRunnerKey
-from .services import _save, archive_path, baseline_failures, delete_archive, run_time_limit
+from .services import _save, baseline_failures, delete_archive, run_time_limit
 from .tasks import resume_agent
 
 MAX_CLAIMS = 2  # the first claim plus one re-queue after a lost host
@@ -106,13 +107,6 @@ def _resume_when_attempt_done(run: SandboxRun) -> None:
         transaction.on_commit(partial(resume_agent, run.investigation_id))
 
 
-def _digest(name: str) -> tuple[str, int]:
-    path = archive_path(name)
-    with path.open("rb") as fh:
-        digest = hashlib.file_digest(fh, "sha256").hexdigest()
-    return digest, path.stat().st_size
-
-
 def _claimable() -> Any:
     baseline_pending = SandboxRun.objects.filter(
         investigation=OuterRef("investigation"),
@@ -129,8 +123,11 @@ def _claimable() -> Any:
     )
 
 
-def claim_next(key: SandboxRunnerKey, now: datetime | None = None) -> dict[str, Any] | None:
-    """Lease the next run to ``key``, or None if there's nothing for it to do."""
+def claim_next(
+    key: SandboxRunnerKey, now: datetime | None = None, *, base_url: str = ""
+) -> dict[str, Any] | None:
+    """Lease the next run to ``key``, or None if there's nothing for it to do. The claim
+    carries a short-lived URL for that run's archive (only), with its SHA-256 and size."""
     release_expired_leases(now)
     now = now or timezone.now()
     with transaction.atomic():
@@ -147,9 +144,10 @@ def claim_next(key: SandboxRunnerKey, now: datetime | None = None) -> dict[str, 
             run = _claimable().first()
             if run is None:
                 return None
+            storage = get_storage()
             try:
-                sha256, size = _digest(run.archive)
-            except (OSError, ValueError) as exc:
+                info = storage.describe(run.archive)
+            except (ArchiveUnavailable, OSError, ValueError) as exc:
                 _save(
                     run, SandboxResult(phase="setup", error=f"workspace archive unavailable: {exc}")
                 )
@@ -163,8 +161,8 @@ def claim_next(key: SandboxRunnerKey, now: datetime | None = None) -> dict[str, 
             run.lease_hash = _hash(lease)
             run.lease_expires_at = now + timedelta(seconds=settings.SANDBOX_LEASE_SECONDS)
             run.claim_count += 1
-            run.archive_sha256 = sha256
-            run.archive_size = size
+            run.archive_sha256 = info.sha256
+            run.archive_size = info.size
             run.save(
                 update_fields=[
                     "status",
@@ -189,8 +187,10 @@ def claim_next(key: SandboxRunnerKey, now: datetime | None = None) -> dict[str, 
                 "known_failures": (
                     baseline_failures(inv_id, run_number) if run.kind == RunKind.PATCHED else None
                 ),
-                "archive_sha256": sha256,
-                "archive_size": size,
+                # Minted only now, for this run's archive and this lease. Never logged.
+                "archive_url": storage.download_url(run.archive, info, run=run, base_url=base_url),
+                "archive_sha256": info.sha256,
+                "archive_size_bytes": info.size,
             }
     return None
 

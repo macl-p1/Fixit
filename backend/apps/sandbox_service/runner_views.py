@@ -4,20 +4,28 @@ Only a sandbox runner key gets in (no session, no CSRF), the views are left out 
 OpenAPI schema, and they answer 404 unless SANDBOX_DISPATCH is "runner".
 """
 
+import hashlib
 import json
+import tempfile
 from collections.abc import Mapping
 from typing import IO, Any
 
+from django.conf import settings
+from django.core import signing
+from django.http import FileResponse, Http404
+from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.exceptions import APIException, ParseError, PermissionDenied
 from rest_framework.parsers import BaseParser
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import leases
-from .models import SandboxRunnerKey
+from .handoff import SIGNING_SALT, ArchiveUnavailable, LocalStorage, get_storage
+from .models import RunStatus, SandboxRun, SandboxRunnerKey
 from .result_schema import MAX_RESULT_BYTES, InvalidResult, parse_result
 from .runner_auth import IsRunner, RunnerKeyAuthentication, require_runner_dispatch
 
@@ -88,7 +96,8 @@ class RunnerView(APIView):
 @extend_schema(exclude=True)
 class ClaimView(RunnerView):
     def post(self, request: Request) -> Response:
-        claim = leases.claim_next(self.runner_key(request))
+        base_url = settings.SANDBOX_ARCHIVE_BASE_URL or request.build_absolute_uri("/")
+        claim = leases.claim_next(self.runner_key(request), base_url=base_url)
         if claim is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(claim)
@@ -132,3 +141,85 @@ class ResultView(RunnerView):
         except leases.LeaseConflict:
             return Response({"detail": "Not your lease."}, status=status.HTTP_409_CONFLICT)
         return Response({"status": run.status})
+
+
+_FORBIDDEN = {"detail": "Archive link invalid or expired."}
+
+
+@extend_schema(exclude=True)
+class ArchiveView(APIView):
+    """GET a claimed run's archive in dev (LocalStorage). The signed token in ``?t=`` is the
+    credential: the token sits in the query string, which Django's request logging leaves out.
+    It is refused unless the signature is valid and under SANDBOX_ARCHIVE_URL_SECONDS old,
+    and the run is still running under that very lease-holding key, with the same archive,
+    digest and size. The file is hashed into a private copy and only that copy is served,
+    so the bytes sent are the bytes checked; any change after the claim gets 409."""
+
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+    throttle_scope = "sandbox_runner"
+    http_method_names = ["get"]  # noqa: RUF012 - Django declares it as a plain list
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        require_runner_dispatch()
+        if not isinstance(get_storage(), LocalStorage):
+            raise Http404  # S3 URLs point at S3, never here
+        super().initial(request, *args, **kwargs)
+
+    def get(self, request: Request) -> Any:
+        token = request.query_params.get("t", "")
+        try:
+            claim = signing.loads(
+                token[:2048], salt=SIGNING_SALT, max_age=settings.SANDBOX_ARCHIVE_URL_SECONDS
+            )
+        except signing.BadSignature:  # includes SignatureExpired
+            return Response(_FORBIDDEN, status=status.HTTP_403_FORBIDDEN)
+        if not isinstance(claim, dict) or not all(
+            isinstance(claim.get(k), t)
+            for k, t in (("r", int), ("n", str), ("s", str), ("z", int), ("k", str))
+        ):
+            return Response(_FORBIDDEN, status=status.HTTP_403_FORBIDDEN)
+        run = (
+            SandboxRun.objects.filter(
+                pk=claim["r"],
+                status=RunStatus.RUNNING,
+                archive=claim["n"],
+                archive_sha256=claim["s"],
+                archive_size=claim["z"],
+                leased_by__key_id=claim["k"],
+                leased_by__revoked_at__isnull=True,
+                lease_expires_at__gt=timezone.now(),
+            )
+            .exclude(lease_hash="")
+            .first()
+        )
+        if run is None or run.archive_size is None:
+            return Response(_FORBIDDEN, status=status.HTTP_403_FORBIDDEN)
+        size = run.archive_size
+        changed = Response(
+            {"detail": "Archive changed since the claim."}, status=status.HTTP_409_CONFLICT
+        )
+        spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)  # noqa: SIM115
+        try:
+            digest = hashlib.sha256()
+            copied = 0
+            with LocalStorage().path(run.archive).open("rb") as src:
+                while chunk := src.read(64 * 1024):
+                    copied += len(chunk)
+                    if copied > size:
+                        spool.close()
+                        return changed
+                    digest.update(chunk)
+                    spool.write(chunk)
+        except (OSError, ArchiveUnavailable):
+            spool.close()
+            return changed
+        if copied != size or digest.hexdigest() != run.archive_sha256:
+            spool.close()
+            return changed
+        spool.seek(0)
+        response = FileResponse(spool, content_type="application/x-tar")
+        response["Content-Length"] = str(copied)
+        response["Cache-Control"] = "no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response

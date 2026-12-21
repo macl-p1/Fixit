@@ -21,6 +21,7 @@ dependencies = [
     "docker>=7.1",
     "gunicorn>=23.0",
     "django-stubs-ext>=6.1.3",
+    "boto3>=1.35",
 ]
 
 [dependency-groups]
@@ -60,7 +61,7 @@ plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
 exclude = ["migrations/"]
 
 [[tool.mypy.overrides]]
-module = ["environ.*", "factory.*", "docker.*"]
+module = ["environ.*", "factory.*", "docker.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 # factory_boy factories aren't typed (calling one returns the model, mypy thinks it returns

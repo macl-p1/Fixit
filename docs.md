@@ -4,6 +4,44 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · S3 archive hand-off through signed URLs (2026-12-21)
+
+**Built** (test-first): the runner no longer needs the shared folder. Still off until `SANDBOX_DISPATCH=runner`; the Celery sandbox worker reads local files as before.
+- **Storage abstraction** (`handoff.py`, `get_storage()`): `put`, `describe` (SHA-256, size, version), `download_url`, `delete`. Views and leases never touch boto3.
+  - `LocalStorage` (dev): signed-token URLs to `/api/internal/sandbox/archive/?t=…`.
+  - `S3Storage` (production): uploads with an S3-verified SHA-256 checksum and SSE-KMS; `describe` from S3's checksum and the object version (fails closed without either); SigV4 presigned GETs for 10 minutes, **pinned to the version**; delete removes every version and delete marker of that exact key.
+- **Claim** now returns `archive_url`, `archive_sha256` and `archive_size_bytes` (renamed from `archive_size`). The URL is minted after a valid claim, for that run only. Archives over `SANDBOX_ARCHIVE_MAX_BYTES` (4× the tarball cap) end the run as a setup error and are never handed out.
+- **Archive endpoint** (dev): the token is signed with a purpose-specific salt and bound to the run, archive name, digest, size and lease-holding key. It is refused (403) if tampered with, over 10 minutes old, or once the lease is gone (result posted, expired, re-claimed by another key, key revoked). The file is hashed into a private spooled copy and only that copy is served, so the bytes sent are the bytes checked: a replaced, grown or deleted file gets 409. `Cache-Control: no-store`; the token is only in the query string, which Django's request logging leaves out.
+- **Runner downloader** (`archive_download.py`, stdlib only, for S4):
+  - only exact allowlisted origins (scheme, host, port), with no user info or fragment;
+  - no redirects and no environment proxies;
+  - the claimed size is checked against its own cap before any request, Content-Length must match, and reading stops one byte past the claimed size;
+  - the bytes are returned only if size and SHA-256 match, and nothing is extracted before that;
+  - errors never contain the URL.
+- **Fake runner** now downloads through the claim's URL with this downloader.
+
+**Immutability:** the digest the claim returns is the digest of the bytes the runner receives.
+- **Local:** the view re-hashes and serves its own verified copy.
+- **S3:** the URL is pinned to the object version whose S3 checksum is the claimed digest. Overwriting the key creates a new version, which the URL doesn't reach.
+- **Both:** the runner checks size and SHA-256 again before using anything.
+
+**Changed from the plan:** the local token is also bound to the lease-holding key and dies with the lease (stricter than "signed, expiring, single-object"). `SANDBOX_ARCHIVE_STORAGE=s3` refuses to start unless `SANDBOX_DISPATCH=runner`, because the Celery worker only reads local files.
+
+**New:**
+- Code: `apps/sandbox_service/handoff.py`, `archive_download.py`, and `ArchiveView` at `/api/internal/sandbox/archive/`.
+- Settings: `SANDBOX_ARCHIVE_STORAGE`, `SANDBOX_ARCHIVE_URL_SECONDS` (60–600), `SANDBOX_ARCHIVE_BASE_URL`, `SANDBOX_ARCHIVE_BUCKET`, `SANDBOX_ARCHIVE_PREFIX`, `SANDBOX_ARCHIVE_KMS_KEY_ID`, `SANDBOX_ARCHIVE_REGION`, `SANDBOX_ARCHIVE_MAX_BYTES`.
+- **Dependency: `boto3`** (approved in D-6.3), for the S3 backend only; tests use botocore's Stubber, with no network. mypy ignores boto3/botocore imports (no stubs).
+- No migrations.
+
+**Tests:** 85 new.
+- `test_handoff_storage.py` (24): local; S3 put, describe, fail-closed cases, version-pinned 600-second SigV4 URL, delete of all versions; the s3-needs-runner check.
+- `test_runner_download.py` (37): allowlist, SSRF URLs, redirects (including through real urllib against a local server), size, Content-Length and SHA mismatches, oversized streams, no URL in errors.
+- `test_archive_transfer.py` (24): claim fields, expired, tampered and forged tokens, cross-run access, the URL dying with result, lease, re-claim or revocation, replaced, grown or deleted archives, token not logged, default-off, the Celery worker unchanged, fake-runner transfer.
+
+Both replacement tests fail if the view's re-hash is removed. Backend on PostgreSQL 16.16: 1053 passed, 0 skipped. SQLite: 1030 passed, 23 skipped (PostgreSQL-only). The validation-workflow tests (both paths): 32 passed. ruff, mypy, migrations check, OpenAPI unchanged, `git diff --check` clean.
+
+---
+
 ## Phase 6.3 · S2 sandbox results through the job API (2026-12-21)
 
 **Built** (test-first): `POST /api/internal/sandbox/result/` with `{run_id, lease, result}`. Still off until `SANDBOX_DISPATCH=runner`; the Celery path is unchanged.

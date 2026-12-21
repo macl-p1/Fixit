@@ -38,8 +38,9 @@ CLAIM_FIELDS = {
     "check",
     "install",
     "known_failures",
+    "archive_url",
     "archive_sha256",
-    "archive_size",
+    "archive_size_bytes",
 }
 
 
@@ -223,7 +224,7 @@ class TestClaim:
         assert body["label"] == f"inv-{inv.pk}-run-{inv.run_number}-attempt-1-baseline"
         data = (tmp_path / "shared" / run.archive).read_bytes()
         assert body["archive_sha256"] == hashlib.sha256(data).hexdigest()
-        assert body["archive_size"] == len(data)
+        assert body["archive_size_bytes"] == len(data)
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             assert tar.getnames() == ["test_x.py"]
 
