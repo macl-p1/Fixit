@@ -464,6 +464,7 @@ SAFE_PROD = {
     "SANDBOX_ARCHIVE_STORAGE": "s3",
     "SANDBOX_ARCHIVE_BUCKET": "buildfix-handoff",
     "SANDBOX_ARCHIVE_KMS_KEY_ID": "arn:aws:kms:eu-west-1:123456789012:key/abc",
+    "BYOK_ENCRYPTION_KEY": "c2VjcmV0LWVuY3J5cHRpb24ta2V5LWZvci10ZXN0cyE=",
 }
 
 
@@ -471,7 +472,7 @@ def _load_prod(**overrides: str | None) -> subprocess.CompletedProcess[str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("DJANGO_", "GITHUB_", "SANDBOX_ARCHIVE_"))
+        if not k.startswith(("DJANGO_", "GITHUB_", "SANDBOX_ARCHIVE_", "BYOK_"))
     }
     env.update(SAFE_PROD)
     env.update(overrides)
@@ -510,6 +511,10 @@ def test_production_defaults_are_closed() -> None:
         {"SANDBOX_ARCHIVE_BUCKET": None},
         {"SANDBOX_ARCHIVE_KMS_KEY_ID": None},
         {"SANDBOX_ARCHIVE_KMS_KEY_ID": ""},
+        # BYOK: user-supplied OpenAI keys can't be stored without a real encryption key.
+        # Empty, not absent: settings fill absent variables from the repo's .env file.
+        {"BYOK_ENCRYPTION_KEY": ""},
+        {"BYOK_ENCRYPTION_KEY": "too-short"},
     ],
 )
 def test_production_refuses_to_start_with_unsafe_settings(
@@ -517,7 +522,11 @@ def test_production_refuses_to_start_with_unsafe_settings(
 ) -> None:
     result = _load_prod(**overrides)
     assert result.returncode != 0
-    assert "unsafe production settings" in result.stderr or "SANDBOX_ARCHIVE" in result.stderr
+    assert (
+        "unsafe production settings" in result.stderr
+        or "SANDBOX_ARCHIVE" in result.stderr
+        or "BYOK_ENCRYPTION_KEY" in result.stderr
+    )
 
 
 # -- local secrets -----------------------------------------------------------------------------
@@ -536,4 +545,8 @@ def test_gen_secrets_fills_only_placeholders_and_keeps_the_file_private(tmp_path
     for key in ("REDIS_PASSWORD",):
         assert len(values[key]) >= 24
         assert values[key] not in out.stdout  # never printed
+    import base64
+
+    assert len(base64.urlsafe_b64decode(values["BYOK_ENCRYPTION_KEY"])) == 32
+    assert values["BYOK_ENCRYPTION_KEY"] not in out.stdout
     assert oct(env.stat().st_mode & 0o777) == "0o600"

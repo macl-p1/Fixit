@@ -36,6 +36,7 @@ INSTALLED_APPS = [
     "apps.pull_requests",
     "apps.agent_service",
     "apps.sandbox_service",
+    "apps.llm_keys",
 ]
 
 MIDDLEWARE = [
@@ -136,6 +137,7 @@ REST_FRAMEWORK = {
         "webhook": env("WEBHOOK_THROTTLE_RATE", default="600/min"),
         "github": env("GITHUB_THROTTLE_RATE", default="60/min"),
         "sandbox_runner": env("SANDBOX_RUNNER_THROTTLE_RATE", default="120/min"),
+        "llm_key": env("LLM_KEY_THROTTLE_RATE", default="10/hour"),
     },
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.IdCursorPagination",
     "PAGE_SIZE": 25,
@@ -174,6 +176,9 @@ CELERY_TASK_TIME_LIMIT = env.int("CELERY_TASK_TIME_LIMIT", default=30 * 60)
 BUILDFIX_LLM_PROVIDER = env("BUILDFIX_LLM_PROVIDER", default="openai")
 BUILDFIX_LLM_MODEL = env("BUILDFIX_LLM_MODEL", default="gpt-5.4-mini")
 OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
+# Bring-your-own OpenAI keys (organization or individual) are stored AES-256-GCM encrypted
+# with this 32-byte key (URL-safe base64). `make env` generates one; production requires it.
+BYOK_ENCRYPTION_KEY = env("BYOK_ENCRYPTION_KEY", default="")
 
 # Agent limits (SPEC §3.4, §3.7)
 BUILDFIX_MAX_PATCH_ATTEMPTS = env.int("BUILDFIX_MAX_PATCH_ATTEMPTS", default=3)

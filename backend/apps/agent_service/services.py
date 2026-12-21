@@ -160,8 +160,21 @@ def execute_investigation(investigation_id: int) -> dict[str, Any]:
     if refusal:
         mark_failed(investigation_id, refusal)
         return {"status": S.FAILED}
+    # Which OpenAI key pays for this run (bring-your-own keys): a chosen key that can't be used
+    # fails the run clearly; there is never a fallback to another key.
+    from apps.llm_keys.services import KeyUnusable, resolve_for
+
+    investigation = Investigation.objects.select_related("repository").get(pk=investigation_id)
     try:
-        deps = default_deps()
+        key = resolve_for(investigation)
+    except KeyUnusable as exc:
+        mark_failed(investigation_id, str(exc))
+        return {"status": S.FAILED}
+    Investigation.objects.filter(pk=investigation_id).update(
+        llm_key_source=key.source, llm_key_user_id=key.user_id
+    )
+    try:
+        deps = default_deps(key)
     except ImproperlyConfigured as exc:
         mark_failed(investigation_id, f"Agent is not configured: {exc}")
         return {"status": S.FAILED}

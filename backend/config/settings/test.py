@@ -19,6 +19,7 @@ CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_BROKER_URL = "memory://"
 CELERY_RESULT_BACKEND = "cache+memory://"
 OPENAI_API_KEY = ""
+BYOK_ENCRYPTION_KEY = "dGVzdC1vbmx5LWJ5b2stZW5jcnlwdGlvbi1rZXktISE="  # 32 bytes, tests only
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 REST_FRAMEWORK = {
     **REST_FRAMEWORK,
@@ -28,6 +29,7 @@ REST_FRAMEWORK = {
         "webhook": "1000/min",
         "github": "1000/min",
         "sandbox_runner": "10000/min",
+        "llm_key": "10000/min",
     },
 }
 AGENT_CHECKPOINTER = "memory"

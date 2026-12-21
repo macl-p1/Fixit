@@ -453,6 +453,81 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/llm-keys/:
+    get:
+      operationId: llm_keys_retrieve
+      tags:
+      - llm-keys
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMKeyList'
+          description: ''
+    post:
+      operationId: llm_keys_create
+      tags:
+      - llm-keys
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveKey'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SaveKey'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SaveKey'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMKey'
+          description: ''
+  /api/llm-keys/{id}/:
+    delete:
+      operationId: llm_keys_destroy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - llm-keys
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/llm-keys/{id}/check/:
+    post:
+      operationId: llm_keys_check_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - llm-keys
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMKey'
+          description: ''
   /api/pull-requests/:
     get:
       operationId: pull_requests_list
@@ -684,6 +759,9 @@ components:
       - full_name
       - github_repository_id
       - name
+    BlankEnum:
+      enum:
+      - ''
     Connect:
       type: object
       properties:
@@ -869,6 +947,10 @@ components:
           items:
             $ref: '#/components/schemas/SandboxRun'
           readOnly: true
+        llm_key:
+          allOf:
+          - $ref: '#/components/schemas/LLMKeyUsed'
+          readOnly: true
       required:
       - branch
       - commit_sha
@@ -876,6 +958,7 @@ components:
       - fix_status
       - fixes
       - id
+      - llm_key
       - pull_request
       - repository
       - run_number
@@ -994,14 +1077,92 @@ components:
         * `completed` - Completed
         * `failed` - Failed
         * `unable_to_fix` - Unable to fix
-    KindEnum:
+    LLMKey:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        scope:
+          allOf:
+          - $ref: '#/components/schemas/ScopeEnum'
+          readOnly: true
+        organization:
+          allOf:
+          - $ref: '#/components/schemas/OrganizationRef'
+          nullable: true
+          readOnly: true
+        display:
+          type: string
+          readOnly: true
+        created_by:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        last_checked_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        last_error:
+          type: string
+          readOnly: true
+        can_manage:
+          type: boolean
+          readOnly: true
+      required:
+      - can_manage
+      - created_at
+      - created_by
+      - display
+      - id
+      - last_checked_at
+      - last_error
+      - organization
+      - scope
+      - updated_at
+    LLMKeyList:
+      type: object
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/LLMKey'
+        platform_key_available:
+          type: boolean
+      required:
+      - keys
+      - platform_key_available
+    LLMKeyUsed:
+      type: object
+      properties:
+        kind:
+          oneOf:
+          - $ref: '#/components/schemas/LLMKeyUsedKindEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        name:
+          type: string
+        user:
+          type: string
+      required:
+      - kind
+      - name
+      - user
+    LLMKeyUsedKindEnum:
       enum:
-      - baseline
-      - patched
+      - platform
+      - organization
+      - personal
       type: string
-      description: |-
-        * `baseline` - Baseline (no patch)
-        * `patched` - Patched
+      description: "* `` - \n* `platform` - platform\n* `organization` - organization\n*
+        `personal` - personal"
     Login:
       type: object
       properties:
@@ -1023,6 +1184,16 @@ components:
           type: string
         role:
           $ref: '#/components/schemas/RoleEnum'
+      required:
+      - id
+      - name
+    OrganizationRef:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
       required:
       - id
       - name
@@ -1352,7 +1523,7 @@ components:
           readOnly: true
         kind:
           allOf:
-          - $ref: '#/components/schemas/KindEnum'
+          - $ref: '#/components/schemas/SandboxRunKindEnum'
           readOnly: true
         status:
           allOf:
@@ -1438,6 +1609,14 @@ components:
       - status
       - test_results
       - timed_out
+    SandboxRunKindEnum:
+      enum:
+      - baseline
+      - patched
+      type: string
+      description: |-
+        * `baseline` - Baseline (no patch)
+        * `patched` - Patched
     SandboxRunStatusEnum:
       enum:
       - queued
@@ -1450,6 +1629,29 @@ components:
         * `running` - Running
         * `finished` - Finished
         * `error` - Sandbox error
+    SaveKey:
+      type: object
+      properties:
+        scope:
+          $ref: '#/components/schemas/ScopeEnum'
+        organization:
+          type: integer
+          nullable: true
+        api_key:
+          type: string
+          writeOnly: true
+          maxLength: 400
+      required:
+      - api_key
+      - scope
+    ScopeEnum:
+      enum:
+      - organization
+      - personal
+      type: string
+      description: |-
+        * `organization` - Organization
+        * `personal` - Individual
     StatusChange:
       type: object
       properties:

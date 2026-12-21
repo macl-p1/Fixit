@@ -40,7 +40,9 @@ from .status import InvalidTransition, StaleStatus, reset_for_retry
     )
 )
 class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
-    base_queryset = Investigation.objects.select_related("repository", "pull_request")
+    base_queryset = Investigation.objects.select_related(
+        "repository", "pull_request", "llm_key_user"
+    )
     org_path = "repository__organization"
 
     def get_serializer_class(self) -> type[BaseSerializer[Any]]:
@@ -88,6 +90,10 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
                 # repository and the daily cap, with the organization row locked.
                 check_intake(investigation.repository, retrying=investigation.pk)
                 reset_for_retry(investigation, reason=f"Manual retry by {request.user}")
+                # This run is started by a person: their individual OpenAI key (if any) pays.
+                Investigation.objects.filter(pk=investigation.pk).update(
+                    started_by_id=request.user.pk
+                )
         except IntakeRefused as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.status)
         except IntegrityError:  # another investigation became active in the meantime

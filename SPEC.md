@@ -121,7 +121,7 @@ Implementation (Phase 3; dispatch changed in Phase 6.3): one fresh container per
 
 Requirements:
 - Runs in throwaway Docker containers, separate from the Django app. Only sandbox-runner talks to Docker.
-- No application secrets, GitHub keys/tokens or LLM keys inside the sandbox.
+- No application secrets, GitHub keys/tokens or LLM keys (BuildFix's or users') inside the sandbox.
 - Non-root user, `--cap-drop=ALL`, `no-new-privileges`, no privileged containers, no host-sensitive mounts (only the temp workspace).
 - CPU, memory, PID, disk and wall-clock limits.
 - Restricted network: dependency install only, through the PyPI-only egress proxy on an internal network; the container is disconnected from all networks before tests run.
@@ -143,6 +143,14 @@ Nothing is pushed with git, and no token is written to disk. The PR's base is th
 When validation is `passed_with_preexisting_failures`, the PR body starts with a warning that the targeted CI failures are fixed but the suite still fails because of pre-existing failures, so the PR's CI may stay red. It lists the target failures fixed, the pre-existing failures remaining, CI failures not reproduced (environment-dependent), the validation basis, and a validation summary (baseline and patched results, new failures, targets resolved, failures remaining). Potentially flaky tests never reach a PR: they make the result inconclusive. Only test names the sandbox captured are listed. Such a PR is never described as fully validated.
 
 On failure: record it and retry patch generation, up to **3 attempts** in total, then stop and show the failed validation output.
+
+### 3.7a Bring your own OpenAI key
+
+Optional. Settings has an **OpenAI API key** card. A key is either **organization**-scoped (set by its owners and admins; pays for every investigation in that organization) or **individual** (the user's own; pays for the runs that user starts or retries). The key for a run, in order: the individual key of the user who started or retried it → the organization's key → BuildFix's own key (`OPENAI_API_KEY`). Runs from GitHub webhooks have no starting user. If the chosen key is rejected (401, 403, or 429 out of credit), unreadable, or missing, the run fails with a plain message ("OpenAI rejected the organization's OpenAI key (401). Update or remove it in Settings.") and the key's card shows the error; BuildFix **never** falls back to another key. Each investigation records which kind of key paid for its current run (and whose individual key), never the key.
+
+- **Storage:** `apps.llm_keys.LLMKey`, at most one per organization and one per user. Only AES-256-GCM ciphertext is stored (`crypto.py`), with the owner (`org:<id>` / `user:<id>`) as associated data, so a row can't be moved to another owner; the encryption key is `BYOK_ENCRYPTION_KEY` (32 bytes; `make env` generates it; production refuses to start without it). Rows keep the last four characters, who set it, and the last check's time and error.
+- **API** (`/api/llm-keys/`, org-scoped, CSRF for changes, save and check throttled by `llm_key`): `GET` lists my individual key and my organizations' keys; `POST {scope, organization?, api_key}` checks the key with OpenAI (`models.retrieve` on `BUILDFIX_LLM_MODEL`, no tokens) and stores it only if the check passes; `DELETE /<id>/`; `POST /<id>/check/`. Responses never contain a key: `display` is `sk-…` plus the last four characters.
+- **In the agent:** the worker decrypts the chosen key when the run starts and builds that run's OpenAI client with it; the key is never in the graph state, checkpoints, prompts, logs, exceptions, or sandbox containers.
 
 ### 3.8 Dashboard pages
 - **Dashboard:** connected repositories, total investigations, full passes (`successful_fixes`; PRs that leave pre-existing failures are counted separately as `fixes_with_preexisting_failures`, and the two add up to completed investigations), failed investigations, recent activity. Investigation lists carry `fix_status` and repositories `latest_fix_status`, so a partial fix shows as a "Partial fix" warning badge everywhere, not as a plain completion.

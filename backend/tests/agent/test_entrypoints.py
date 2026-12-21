@@ -105,7 +105,9 @@ def test_celery_task_runs_the_agent(
     org = OrganizationFactory()
     inv = start_investigation(organization=org, full_name="acme/shop", run_id=9, github=github)
     llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
-    monkeypatch.setattr(services, "default_deps", lambda: AgentDeps(llm=llm, github=github))
+    monkeypatch.setattr(
+        services, "default_deps", lambda key=None: AgentDeps(llm=llm, github=github)
+    )
     with override_settings(AGENT_WORKSPACE_DIR=str(tmp_path)):
         result = tasks.run_investigation.delay(inv.pk).get()
     inv.refresh_from_db()
@@ -120,7 +122,7 @@ def test_task_marks_failed_when_setup_is_broken(
         organization=OrganizationFactory(), full_name="acme/shop", run_id=9, github=github
     )
 
-    def broken() -> AgentDeps:
+    def broken(key: object = None) -> AgentDeps:
         from django.core.exceptions import ImproperlyConfigured
 
         raise ImproperlyConfigured("Set OPENAI_API_KEY to run the agent")
@@ -141,7 +143,7 @@ def test_task_skips_concurrent_duplicate(
         organization=OrganizationFactory(), full_name="acme/shop", run_id=9, github=github
     )
     cache.add(tasks.lock_key(inv.pk), "other-worker", 60)
-    monkeypatch.setattr(services, "default_deps", lambda: pytest.fail("must not run"))
+    monkeypatch.setattr(services, "default_deps", lambda key=None: pytest.fail("must not run"))
     assert tasks.run_investigation.delay(inv.pk).get() == {
         "skipped": True,
         "reason": "already running",
@@ -212,7 +214,9 @@ def test_management_command_sync_runs_once_without_queueing(
     monkeypatch.setattr(
         "apps.agent_service.management.commands.investigate_run.get_github_client", lambda: github
     )
-    monkeypatch.setattr(services, "default_deps", lambda: AgentDeps(llm=llm, github=github))
+    monkeypatch.setattr(
+        services, "default_deps", lambda key=None: AgentDeps(llm=llm, github=github)
+    )
     out = StringIO()
     with (
         override_settings(AGENT_WORKSPACE_DIR=str(tmp_path)),

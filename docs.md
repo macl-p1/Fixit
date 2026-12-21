@@ -4,6 +4,57 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Feature · bring your own OpenAI key (2026-12-21)
+
+**Built** (test-first). Users can pay for investigations with their own OpenAI key instead of BuildFix's.
+- **Settings → "OpenAI API key" card:**
+  - The user picks **individual** ("just for me") or **organization** (owners and admins only).
+  - They paste a key into a password field, which is never pre-filled.
+  - BuildFix checks the key with OpenAI before saving: one `models.retrieve` call, no tokens.
+  - Afterwards the card shows only `sk-…` plus the last four characters, who added it and when, and the last check's result. It also offers **Check again** and **Remove** (with a confirmation).
+  - It warns when the server has no key of its own and none has been added.
+- **Which key pays for a run:** the individual key of the user who started or retried it, then the organization's key, then BuildFix's own. Webhook runs have no starting user.
+  - The investigation records which kind of key paid (and whose individual key), and its page shows "Paid with …".
+  - If the chosen key is rejected (401, 403, or 429 out of credit) or can't be read, the run fails with a plain message, and the key's card shows the error. There is never a fallback to another key.
+- **Storage:**
+  - New `apps.llm_keys.LLMKey`, at most one per organization and one per user.
+  - Only AES-256-GCM ciphertext is stored, with the owner (`org:<id>` / `user:<id>`) as associated data.
+  - The encryption key is `BYOK_ENCRYPTION_KEY`, which `make env` generates. Production refuses to start without a valid one.
+  - No API response, log line, exception, agent state, checkpoint, prompt or sandbox container ever contains the key. OpenAI errors about a user's key are raised without the SDK's own error attached, since that can echo part of the key.
+- **API:** `GET/POST /api/llm-keys/`, `DELETE /api/llm-keys/<id>/`, `POST /api/llm-keys/<id>/check/`.
+  - Organization-scoped, with CSRF required for changes.
+  - Saving and checking share a throttle (`llm_key`, 10 per hour by default), so the endpoint can't be used to test stolen keys.
+  - Investigation detail gained `llm_key: {kind, name, user}`.
+- **Retries** record `started_by`.
+
+**Changed from the spec:** invariant 2 (CLAUDE.md) and the SPEC now allow one kind of secret in the database, a user-supplied OpenAI key, as ciphertext only (new SPEC §3.7a). The owner approved this.
+
+**Live check on the dev stack:**
+- `make up` generated the encryption key (`.env` stays mode 600) and the migrations applied.
+- With a throwaway local test user (removed afterwards), the card rendered. A made-up key was sent to OpenAI's real check and rejected, and the card showed "OpenAI rejected this key (401)."
+- Nothing was stored, and the made-up key appears nowhere in the api logs.
+- A real key was not saved, and no paid investigation was run.
+
+**New:**
+- **Backend:** `apps/llm_keys/` (models, crypto, services, views, urls, migration), migration `investigations/0005`.
+- **Settings and config:** `BYOK_ENCRYPTION_KEY` and `LLM_KEY_THROTTLE_RATE` settings; the OpenAPI schema and frontend types regenerated.
+- **Frontend:** `frontend/src/components/settings/OpenAIKeyCard.tsx` and `frontend/src/lib/llmKeys.ts`.
+- **Tests:**
+  - backend: `tests/llm_keys/` (crypto 12, API 25, agent 19);
+  - frontend: `llmKeys.test.ts` (5) and `OpenAIKeyCard.test.tsx` (9);
+  - updates to `test_security_hardening.py`, plus three stand-ins in `tests/agent/test_entrypoints.py`.
+- No new dependency: `cryptography` was already installed (through PyJWT).
+
+**Tests:**
+- PostgreSQL 16: 1356 passed, 25 skipped. SQLite: 1352 passed, 29 skipped.
+- `make test-docker`: 19/19. `make test-docker-runsc`: 19/19.
+- Frontend: 61 tests, plus ESLint and `tsc`.
+- ruff, mypy, `make lint-sh`, the migration check and `git diff --check` are clean. The OpenAPI schema is regenerated and up to date.
+
+**Not built yet:** rotating `BYOK_ENCRYPTION_KEY` (it would need the rows re-encrypted), and usage reporting per key.
+
+---
+
 ## Phase 6.3 · acceptance-audit fixes: H1, M1, M2, L1, L2 (2026-12-21)
 
 **Built** (test-first, on the committed architecture; nothing restored, agent and diff policy untouched):

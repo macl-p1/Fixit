@@ -28,5 +28,6 @@ urlpatterns = [
     path("github/callback/", CallbackView.as_view(), name="github-callback"),
     path("webhooks/github/", GitHubWebhookView.as_view(), name="github-webhook"),
     path("internal/sandbox/", include("apps.sandbox_service.urls")),
+    path("llm-keys/", include("apps.llm_keys.urls")),
     path("", include(router.urls)),
 ]

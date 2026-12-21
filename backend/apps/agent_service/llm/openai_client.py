@@ -8,7 +8,7 @@
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
 import httpx2
@@ -64,8 +64,15 @@ class OpenAIClient:
         http_client: httpx2.Client | None = None,
         timeout: float = 180.0,
         max_retries: int = 3,
+        key_label: str | None = None,
+        on_key_error: Callable[[str], None] | None = None,
     ) -> None:
+        """``key_label`` names a user-supplied key ("the organization's OpenAI key"): when
+        OpenAI rejects it, the error says so plainly and ``on_key_error`` records it on the
+        key. ``None`` = BuildFix's own key (errors as before)."""
         self.model = model
+        self.key_label = key_label
+        self.on_key_error = on_key_error
         self._client = OpenAI(
             api_key=api_key, http_client=http_client, timeout=timeout, max_retries=max_retries
         )
@@ -116,6 +123,7 @@ class OpenAIClient:
             except ValueError as exc:  # JSON / schema validation of the model's output
                 raise LLMError(f"could not parse model output: {type(exc).__name__}") from exc
             except APIStatusError as exc:  # after the SDK's own retries
+                self._raise_if_key_rejected(exc)
                 detail = exc.body.get("message", "") if isinstance(exc.body, dict) else ""
                 message = f"OpenAI API error {exc.status_code}: {detail or exc.message}"
                 raise LLMError(message[:300]) from exc
@@ -142,6 +150,23 @@ class OpenAIClient:
             return LLMResult(value=parsed, usage=usage, tool_calls=records)
 
         raise LLMIncomplete("model did not produce an answer within the tool-call budget")
+
+    def _raise_if_key_rejected(self, exc: APIStatusError) -> None:
+        """A user-supplied key that OpenAI refuses fails the run clearly, with no fallback.
+        Raised without the SDK error chained: its message can echo part of the key."""
+        if self.key_label is None:
+            return
+        code = exc.body.get("code", "") if isinstance(exc.body, dict) else ""
+        if exc.status_code in (401, 403) or (
+            exc.status_code == 429 and code == "insufficient_quota"
+        ):
+            message = (
+                f"OpenAI rejected {self.key_label} ({exc.status_code}). "
+                "Update or remove it in Settings."
+            )
+            if self.on_key_error is not None:
+                self.on_key_error(message)
+            raise LLMError(message) from None
 
     @staticmethod
     def _run_tool(

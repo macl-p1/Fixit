@@ -38,6 +38,12 @@ def _check_production_settings() -> None:
         problems.append("SANDBOX_ARCHIVE_BUCKET is required in production")
     if not SANDBOX_ARCHIVE_KMS_KEY_ID:
         problems.append("SANDBOX_ARCHIVE_KMS_KEY_ID is required in production (SSE-KMS)")
+    try:  # BYOK: user-supplied OpenAI keys are only ever stored encrypted with this key
+        from apps.llm_keys.crypto import encryption_key
+
+        encryption_key()
+    except ImproperlyConfigured:
+        problems.append("BYOK_ENCRYPTION_KEY must be 32 random bytes (URL-safe base64)")
     if TRUSTED_PROXY_COUNT and not TRUSTED_PROXY_NETWORKS:
         problems.append("TRUSTED_PROXY_COUNT needs TRUSTED_PROXY_NETWORKS")
     if problems:

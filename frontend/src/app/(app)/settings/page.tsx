@@ -6,6 +6,7 @@ import { Suspense, useState } from "react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { GitHubLink } from "@/components/ExternalLink";
 import { Icon } from "@/components/Icon";
+import { OpenAIKeyCard } from "@/components/settings/OpenAIKeyCard";
 import { ErrorBanner, LoadingBlock } from "@/components/States";
 import type { Schemas } from "@/lib/api/client";
 import { day } from "@/lib/format";
@@ -320,6 +321,7 @@ function SettingsContent() {
       </section>
 
       {/* Keyed on the saved names so the form resets when they change. */}
+      <OpenAIKeyCard user={user} />
       <AccountCard key={`${user.first_name}|${user.last_name}`} user={user} />
     </div>
   );

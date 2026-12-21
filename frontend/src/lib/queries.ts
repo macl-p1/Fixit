@@ -18,6 +18,7 @@ export const keys = {
   repository: (id: number) => ["repository", id] as const,
   installations: ["installations"] as const,
   available: (id: number) => ["installations", id, "repositories"] as const,
+  llmKeys: ["llm-keys"] as const,
 };
 
 /** No retries on auth/permission/not-found errors: those are answers, not glitches. */
@@ -114,6 +115,14 @@ export function useAvailableRepositories(installationId: number, enabled: boolea
         }),
       ),
     enabled,
+    retry,
+  });
+}
+
+export function useLLMKeys() {
+  return useQuery({
+    queryKey: keys.llmKeys,
+    queryFn: () => unwrap(api.GET("/api/llm-keys/")),
     retry,
   });
 }
@@ -224,5 +233,41 @@ export function usePullRequest(id: number | undefined) {
     queryFn: () => unwrap(api.GET("/api/pull-requests/{id}/", { params: { path: { id: id ?? 0 } } })),
     enabled: id !== undefined,
     retry,
+  });
+}
+
+// -- bring-your-own OpenAI keys (write-only: the API never returns a key) ----------------------
+
+export function useSaveLLMKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: Schemas["SaveKey"]) => {
+      await ensureCsrf();
+      return unwrap(api.POST("/api/llm-keys/", { body }));
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.llmKeys }),
+  });
+}
+
+export function useDeleteLLMKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: number) => {
+      await ensureCsrf();
+      const { response } = await api.DELETE("/api/llm-keys/{id}/", { params: { path: { id } } });
+      if (!response.ok) throw new ApiError(response.status, null);
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.llmKeys }),
+  });
+}
+
+export function useCheckLLMKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: number) => {
+      await ensureCsrf();
+      return unwrap(api.POST("/api/llm-keys/{id}/check/", { params: { path: { id } } }));
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.llmKeys }),
   });
 }

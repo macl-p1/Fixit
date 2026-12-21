@@ -5,6 +5,7 @@ kept. Nothing is printed except key names. Local development only: production se
 in AWS Secrets Manager (PLAN Phase 6), never in a file like this.
 """
 
+import base64
 import secrets
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ GENERATED = {
     "DJANGO_SECRET_KEY": lambda: secrets.token_urlsafe(50),
     "POSTGRES_PASSWORD": lambda: secrets.token_urlsafe(24),
     "REDIS_PASSWORD": lambda: secrets.token_urlsafe(24),
+    "BYOK_ENCRYPTION_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
 }
 PLACEHOLDERS = {"", "change-me-dev-only", "change-me", "buildfix"}
 

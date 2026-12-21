@@ -17,6 +17,7 @@ import {
 } from "@/components/investigation/Sections";
 import { Elapsed, SecondsAgo } from "@/components/Live";
 import { ErrorBanner, LoadingBlock, NotFound } from "@/components/States";
+import { keyUsedText } from "@/lib/llmKeys";
 import { ApiError } from "@/lib/api/client";
 import { dateTime, duration, shortSha } from "@/lib/format";
 import { fixesFor, isAccepted, MAX_ATTEMPTS, STAGE_NOTE, STAGES, stageIndex } from "@/lib/investigation";
@@ -127,6 +128,7 @@ export default function InvestigationPage() {
               <span>Run {inv.workflow_run_id}</span>
               <span>Started {dateTime(started)}</span>
               <span>Attempts {attempts}</span>
+              {keyUsedText(inv.llm_key) ? <span>Paid with {keyUsedText(inv.llm_key)}</span> : null}
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>

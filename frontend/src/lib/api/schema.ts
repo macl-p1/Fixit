@@ -287,6 +287,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llm-keys/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["llm_keys_retrieve"];
+        put?: never;
+        post: operations["llm_keys_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/llm-keys/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["llm_keys_destroy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/llm-keys/{id}/check/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["llm_keys_check_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pull-requests/": {
         parameters: {
             query?: never;
@@ -424,6 +472,8 @@ export interface components {
             default_branch: string;
             connected: boolean;
         };
+        /** @enum {unknown} */
+        BlankEnum: "";
         Connect: {
             /** @description GitHubInstallation id (not GitHub's) */
             installation: number;
@@ -495,6 +545,7 @@ export interface components {
             readonly status_history: components["schemas"]["StatusChange"][];
             readonly fixes: components["schemas"]["ProposedFix"][];
             readonly sandbox_runs: components["schemas"]["SandboxRun"][];
+            readonly llm_key: components["schemas"]["LLMKeyUsed"];
         };
         InvestigationList: {
             readonly id: number;
@@ -537,12 +588,38 @@ export interface components {
          * @enum {string}
          */
         InvestigationStatusEnum: "pending" | "fetching_logs" | "analyzing" | "generating_patch" | "validating" | "retrying" | "creating_pr" | "completed" | "failed" | "unable_to_fix";
+        LLMKey: {
+            readonly id: number;
+            readonly scope: components["schemas"]["ScopeEnum"];
+            readonly organization: components["schemas"]["OrganizationRef"] | null;
+            readonly display: string;
+            readonly created_by: string;
+            /** Format: date-time */
+            readonly created_at: string;
+            /** Format: date-time */
+            readonly updated_at: string;
+            /** Format: date-time */
+            readonly last_checked_at: string | null;
+            readonly last_error: string;
+            readonly can_manage: boolean;
+        };
+        LLMKeyList: {
+            keys: components["schemas"]["LLMKey"][];
+            platform_key_available: boolean;
+        };
+        LLMKeyUsed: {
+            kind: components["schemas"]["LLMKeyUsedKindEnum"] | components["schemas"]["BlankEnum"];
+            name: string;
+            user: string;
+        };
         /**
-         * @description * `baseline` - Baseline (no patch)
-         *     * `patched` - Patched
+         * @description * `` -
+         *     * `platform` - platform
+         *     * `organization` - organization
+         *     * `personal` - personal
          * @enum {string}
          */
-        KindEnum: "baseline" | "patched";
+        LLMKeyUsedKindEnum: "platform" | "organization" | "personal";
         Login: {
             /** Format: email */
             email: string;
@@ -552,6 +629,10 @@ export interface components {
             id: number;
             name: string;
             role?: components["schemas"]["RoleEnum"];
+        };
+        OrganizationRef: {
+            id: number;
+            name: string;
         };
         PaginatedGitHubInstallationList: {
             /**
@@ -703,7 +784,7 @@ export interface components {
             readonly id: number;
             readonly run_number: number;
             readonly attempt_number: number;
-            readonly kind: components["schemas"]["KindEnum"];
+            readonly kind: components["schemas"]["SandboxRunKindEnum"];
             readonly status: components["schemas"]["SandboxRunStatusEnum"];
             readonly check_command: unknown;
             readonly install_commands: unknown;
@@ -727,6 +808,12 @@ export interface components {
             readonly finished_at: string | null;
         };
         /**
+         * @description * `baseline` - Baseline (no patch)
+         *     * `patched` - Patched
+         * @enum {string}
+         */
+        SandboxRunKindEnum: "baseline" | "patched";
+        /**
          * @description * `queued` - Queued
          *     * `running` - Running
          *     * `finished` - Finished
@@ -734,6 +821,17 @@ export interface components {
          * @enum {string}
          */
         SandboxRunStatusEnum: "queued" | "running" | "finished" | "error";
+        SaveKey: {
+            scope: components["schemas"]["ScopeEnum"];
+            organization?: number | null;
+            api_key: string;
+        };
+        /**
+         * @description * `organization` - Organization
+         *     * `personal` - Individual
+         * @enum {string}
+         */
+        ScopeEnum: "organization" | "personal";
         StatusChange: {
             from_status: components["schemas"]["InvestigationStatusEnum"];
             to_status: components["schemas"]["InvestigationStatusEnum"];
@@ -1217,6 +1315,91 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    llm_keys_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LLMKeyList"];
+                };
+            };
+        };
+    };
+    llm_keys_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveKey"];
+                "application/x-www-form-urlencoded": components["schemas"]["SaveKey"];
+                "multipart/form-data": components["schemas"]["SaveKey"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LLMKey"];
+                };
+            };
+        };
+    };
+    llm_keys_destroy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No response body */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    llm_keys_check_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LLMKey"];
                 };
             };
         };

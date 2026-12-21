@@ -2,7 +2,8 @@
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -18,6 +19,9 @@ from apps.investigations.status import FINAL_STATUSES
 from .graph import build_graph
 from .nodes.base import AgentDeps
 from .state import AgentState
+
+if TYPE_CHECKING:
+    from apps.llm_keys.services import ResolvedKey
 
 __all__ = ["AgentDeps", "default_deps", "run_agent"]
 
@@ -35,16 +39,29 @@ def thread_id(investigation: Investigation) -> str:
     return f"investigation-{investigation.pk}-run-{investigation.run_number}"
 
 
-def default_deps() -> AgentDeps:
+def default_deps(key: "ResolvedKey | None" = None) -> AgentDeps:
+    """Real dependencies. ``key`` is the OpenAI key chosen for this run (apps.llm_keys);
+    without one, BuildFix's own key. The key lives only in the client, never in state."""
     from apps.github_integration.factory import get_github_client
+    from apps.llm_keys.services import record_failure
 
-    from .llm.openai_client import OpenAIClient
-
-    if not settings.OPENAI_API_KEY:
-        raise ImproperlyConfigured("Set OPENAI_API_KEY to run the agent")
+    from .llm import openai_client
     from .sandbox_dispatch import RunnerSandbox
 
-    llm = OpenAIClient(api_key=settings.OPENAI_API_KEY, model=settings.BUILDFIX_LLM_MODEL)
+    api_key = key.api_key if key is not None else settings.OPENAI_API_KEY
+    if not api_key:
+        raise ImproperlyConfigured("Set OPENAI_API_KEY to run the agent")
+    user_key = key is not None and key.row_id is not None
+    llm = openai_client.OpenAIClient(
+        api_key=api_key,
+        model=settings.BUILDFIX_LLM_MODEL,
+        key_label=key.label if user_key and key is not None else None,
+        on_key_error=(
+            partial(record_failure, key.row_id)
+            if key is not None and key.row_id is not None
+            else None
+        ),
+    )
     return AgentDeps(llm=llm, github=get_github_client(), sandbox=RunnerSandbox())
 
 

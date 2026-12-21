@@ -69,11 +69,18 @@ class ProposedFixSerializer(serializers.ModelSerializer[ProposedFix]):
         )
 
 
+class LLMKeyUsedSerializer(serializers.Serializer[Any]):
+    kind = serializers.ChoiceField(choices=["", "platform", "organization", "personal"])
+    name = serializers.CharField()
+    user = serializers.CharField()
+
+
 class InvestigationDetailSerializer(InvestigationListSerializer):
     run_url = serializers.SerializerMethodField()
     status_history = StatusChangeSerializer(source="status_changes", many=True, read_only=True)
     fixes = ProposedFixSerializer(many=True, read_only=True)
     sandbox_runs = SandboxRunSerializer(many=True, read_only=True)
+    llm_key = serializers.SerializerMethodField()
 
     class Meta(InvestigationListSerializer.Meta):
         fields = (
@@ -89,8 +96,19 @@ class InvestigationDetailSerializer(InvestigationListSerializer):
             "status_history",
             "fixes",
             "sandbox_runs",
+            "llm_key",
         )
         read_only_fields = ("run_number",)
+
+    @extend_schema_field(LLMKeyUsedSerializer)
+    def get_llm_key(self, obj: Investigation) -> dict[str, str]:
+        """Which OpenAI key paid for the current run (never the key itself)."""
+        user = obj.llm_key_user
+        return {
+            "kind": obj.llm_key_source,
+            "name": obj.get_llm_key_source_display() if obj.llm_key_source else "",
+            "user": user.email if user is not None else "",
+        }
 
     def get_run_url(self, obj: Investigation) -> str:
         return (

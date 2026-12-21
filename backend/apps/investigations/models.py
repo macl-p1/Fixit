@@ -1,6 +1,15 @@
+from django.conf import settings
 from django.db import models
 
 from apps.repositories.models import Repository
+
+
+class LLMKeySource(models.TextChoices):
+    """Which OpenAI key paid for a run (bring-your-own keys, apps.llm_keys)."""
+
+    PLATFORM = "platform", "BuildFix's key"
+    ORGANIZATION = "organization", "Organization key"
+    PERSONAL = "personal", "Individual key"
 
 
 class InvestigationStatus(models.TextChoices):
@@ -44,6 +53,24 @@ class Investigation(models.Model):
 
     retry_count = models.PositiveSmallIntegerField(default=0)
     run_number = models.PositiveSmallIntegerField(default=1)  # bumped by a manual retry
+    # Who started the current run: empty for runs from GitHub webhooks, the user for a manual
+    # retry. Their individual OpenAI key (if any) pays for that run.
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    # Which key paid for the current run, and whose individual key it was (never the key).
+    llm_key_source = models.CharField(max_length=12, choices=LLMKeySource.choices, blank=True)
+    llm_key_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
