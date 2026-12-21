@@ -7,7 +7,13 @@ from django.conf import settings
 
 from .services import Executor, execute_pending_runs, mark_unrun_as_error
 
-_LIMIT = settings.SANDBOX_INSTALL_TIMEOUT + settings.SANDBOX_TEST_TIMEOUT + 120
+# Per run: install + check + the isolated re-run of new failures (capped) + slack.
+_LIMIT = (
+    settings.SANDBOX_INSTALL_TIMEOUT
+    + settings.SANDBOX_TEST_TIMEOUT
+    + min(settings.SANDBOX_TEST_TIMEOUT, 300)
+    + 120
+)
 
 
 def get_executor() -> Executor:

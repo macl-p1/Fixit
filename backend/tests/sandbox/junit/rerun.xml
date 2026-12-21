@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="0.059" timestamp="2026-12-21T11:41:44.375829+05:30" hostname="sandbox"><testcase classname="tests.test_a" name="test_param[2]" file="tests/test_a.py" line="8" time="0.027"><failure message="assert 2 == 1">x = 2
+
+    @pytest.mark.parametrize("x", [1, 2])
+    def test_param(x):
+&gt;       assert x == 1
+E       assert 2 == 1
+
+tests/test_a.py:11: AssertionError</failure></testcase><testcase classname="tests.test_a.TestK" name="test_m" file="tests/test_a.py" line="21" time="0.001" /></testsuite></testsuites>

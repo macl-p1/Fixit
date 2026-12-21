@@ -108,10 +108,13 @@ export default function DashboardPage() {
                 <div className="bf-stat-num"><span key={d.total_investigations} className="app-update">{d.total_investigations}</span></div>
               </div>
               <div className="bf-card bf-card-tight">
-                <div className="bf-cap">Successful fixes</div>
+                <div className="bf-cap">Full passes</div>
                 <div className="bf-stat-num"><span key={d.successful_fixes} className="app-update">{d.successful_fixes}</span></div>
                 <div className="bf-stat-sub">
                   {d.pull_requests_created} pull request{d.pull_requests_created === 1 ? "" : "s"} opened
+                  {d.fixes_with_preexisting_failures
+                    ? ` · ${d.fixes_with_preexisting_failures} more with pre-existing failures`
+                    : ""}
                 </div>
               </div>
               <div className="bf-card bf-card-tight">
@@ -136,7 +139,10 @@ export default function DashboardPage() {
                 <h2 className="bf-h">Recent activity</h2>
                 <div className="bf-cap" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                   By status{" "}
-                  {d.successful_fixes ? <StatusBadge status="completed" label={`Completed ${d.successful_fixes}`} /> : null}
+                  {d.successful_fixes ? <StatusBadge status="completed" label={`Full passes ${d.successful_fixes}`} /> : null}
+                  {d.fixes_with_preexisting_failures ? (
+                    <span className="bf-badge bf-badge-warning">Partial fixes {d.fixes_with_preexisting_failures}</span>
+                  ) : null}
                   {d.in_progress ? <StatusBadge status="analyzing" label={`In progress ${d.in_progress}`} /> : null}
                   {unable ? <StatusBadge status="unable_to_fix" label={`Unable to fix ${unable}`} /> : null}
                   {failed ? <StatusBadge status="failed" label={`Failed ${failed}`} /> : null}

@@ -14,6 +14,7 @@ from apps.github_integration.models import GitHubInstallation
 from apps.investigations.models import Investigation
 from apps.organizations.scoping import OrgScopedReadOnlyViewSet
 from apps.organizations.services import scope_to_user
+from apps.pull_requests.models import PullRequest
 
 from .models import Repository
 from .serializers import RepositorySerializer
@@ -39,6 +40,12 @@ class RepositoryViewSet(mixins.DestroyModelMixin, OrgScopedReadOnlyViewSet[Repos
             .annotate(
                 investigation_count=Count("investigations", distinct=True),
                 latest_status=Subquery(latest.values("status")[:1]),
+                # the fix behind the newest PR: tells a partial fix from a full pass
+                latest_fix_status=Subquery(
+                    PullRequest.objects.filter(investigation__repository=OuterRef("pk"))
+                    .order_by("-investigation__created_at", "-investigation_id")
+                    .values("proposed_fix__validation_status")[:1]
+                ),
             )
         )
 

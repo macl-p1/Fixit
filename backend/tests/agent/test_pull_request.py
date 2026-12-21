@@ -11,7 +11,7 @@ from apps.agent_service.llm.fake import FakeLLMClient
 from apps.agent_service.pull_requests import branch_name, build_body, neutralize_mentions
 from apps.agent_service.sandbox_dispatch import InlineSandbox
 from apps.github_integration.client import GitHubError
-from apps.investigations.models import Investigation, ProposedFix
+from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.investigations.models import InvestigationStatus as S
 from apps.pull_requests.models import PullRequest
 from tests.agent.fakes import FakeGitHub, make_run
@@ -229,3 +229,99 @@ def test_tree_entries_refuse_paths_the_patch_rules_forbid(tmp_path: Path, path: 
     patch = f"--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n"
     with pytest.raises(PullRequestError, match="Refusing"):
         tree_entries(tmp_path / "repo", patch)
+
+
+PARTIAL_REPORT = {
+    "policy_version": 1,
+    "check": "pytest",
+    "targets": ["tests/test_cart.py::test_total"],
+    "targets_fixed": ["tests/test_cart.py::test_total"],
+    "preexisting_failures": ["tests/test_other.py::test_unrelated", "tests/test_io.py::test_`x`"],
+    "new_failures": [],
+    "potentially_flaky": [],
+    "basis": "targets",
+    "ci_not_reproduced": [
+        {
+            "test": "tests/test_env.py::test_needs_gpu",
+            "reason": "passed in the sandbox without the patch (environment-dependent)",
+        }
+    ],
+    "baseline": {"ran": True, "exit_code": 1, "tests": 10, "passed": 7, "failed": 3, "skipped": 0},
+    "patched": {"ran": True, "exit_code": 1, "tests": 10, "passed": 7, "failed": 3, "skipped": 0},
+}
+
+
+def test_body_for_preexisting_failures_warns_and_lists_every_group() -> None:
+    inv = InvestigationFactory(workflow_name="CI", error_type="AssertionError")
+    fix = ProposedFixFactory(
+        investigation=inv,
+        patch="--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+        validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+        validation_report=PARTIAL_REPORT,
+    )
+    body = build_body(inv, fix, baseline=None, patched=None)
+    assert body.startswith("> [!WARNING]\n> This PR fixes the targeted CI failures, but the")
+    assert "The PR's CI checks may remain red." in body.split("\n\n")[0]
+    sections = body.split("### ")
+    fixed = next(s for s in sections if s.startswith("Target failures fixed"))
+    remaining = next(s for s in sections if s.startswith("Pre-existing failures remaining"))
+    not_repro = next(s for s in sections if s.startswith("CI failures not reproduced"))
+    summary = next(s for s in sections if s.startswith("Validation summary"))
+    assert "`tests/test_cart.py::test_total`" in fixed
+    assert "`tests/test_other.py::test_unrelated`" in remaining
+    assert "`` tests/test_io.py::test_`x` ``" in remaining  # backticks in names stay inert
+    assert "`tests/test_env.py::test_needs_gpu`" in not_repro
+    assert "environment-dependent" in not_repro
+    assert (
+        "The PR does not modify the remaining failing tests or their associated fixtures."
+        in remaining
+    )
+    assert "Changes to shared production code may still affect them." in remaining
+    assert "does not touch" not in body and "leaves them alone" not in body
+    assert "Basis: the target tests failed without the fix and pass with it" in body
+    assert "Potentially flaky" not in body  # never part of an accepted PR
+    assert "New failures introduced: none" in summary
+    assert "Target failures resolved: 1" in summary
+    assert "Pre-existing failures remaining: 2" in summary
+    assert "Baseline (without the fix): exit 1, 3 of 10 tests failed" in summary
+    assert "fully validated" not in body.lower()
+
+
+def test_body_for_a_full_pass_has_no_warning_and_no_invented_lists() -> None:
+    inv = InvestigationFactory(workflow_name="CI")
+    fix = ProposedFixFactory(
+        investigation=inv,
+        patch="--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+        validation_status=ValidationStatus.PASSED,
+        validation_report={
+            **PARTIAL_REPORT,
+            "preexisting_failures": [],
+            "potentially_flaky": [],
+            "ci_not_reproduced": [],
+            "patched": {"ran": True, "exit_code": 0, "tests": 10, "passed": 10, "failed": 0},
+        },
+    )
+    body = build_body(inv, fix, baseline=None, patched=None)
+    assert "[!WARNING]" not in body
+    assert "### Pre-existing failures remaining" not in body
+    assert "### CI failures not reproduced" not in body
+    assert "Pre-existing failures remaining: 0" in body
+    assert "The whole check passes with the fix." in body
+
+
+def test_body_for_older_fixes_without_a_report_skips_the_test_lists() -> None:
+    inv = InvestigationFactory(workflow_name="CI")
+    fix = ProposedFixFactory(investigation=inv, validation_status=ValidationStatus.PASSED)
+    body = build_body(inv, fix, baseline=None, patched=None)
+    assert "Target failures fixed" not in body and "Validation summary" not in body
+
+
+def test_body_explains_a_whole_check_basis() -> None:
+    inv = InvestigationFactory(workflow_name="CI")
+    fix = ProposedFixFactory(
+        investigation=inv,
+        validation_status=ValidationStatus.PASSED,
+        validation_report={**PARTIAL_REPORT, "preexisting_failures": [], "basis": "whole_check"},
+    )
+    body = build_body(inv, fix, baseline=None, patched=None)
+    assert "CI's log named no failing tests, so there are no target tests" in body

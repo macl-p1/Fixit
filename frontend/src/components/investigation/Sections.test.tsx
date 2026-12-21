@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 
-import { PullRequestCard, RootCauseCard, SandboxCard } from "./Sections";
+import { PullRequestCard, RootCauseCard, SandboxCard, TestDiff } from "./Sections";
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
 
@@ -88,5 +88,77 @@ describe("SandboxCard", () => {
   it("waits for the patched run", () => {
     render(<SandboxCard inv={inv({ status: "validating", sandbox_runs: [run("baseline", 1, 4)] })} />);
     expect(screen.getByText("Waiting for sandbox…")).toBeInTheDocument();
+  });
+});
+
+describe("PullRequestCard with pre-existing failures", () => {
+  it("says the suite stays red instead of calling it fully validated", () => {
+    render(
+      <PullRequestCard
+        pr={{ id: 1, number: 2, url: "https://github.com/acme/demo/pull/2", status: "open" }}
+        base="main"
+        partial
+      />,
+    );
+    expect(screen.getByRole("heading", { name: /pre-existing failures remain/i })).toBeInTheDocument();
+    expect(screen.getByText(/CI checks may remain red/)).toBeInTheDocument();
+    expect(screen.queryByText("Validated fix ready for review")).toBeNull();
+  });
+});
+
+describe("TestDiff", () => {
+  const report = {
+    policy_version: 1,
+    targets_fixed: ["tests/test_cart.py::test_total"],
+    preexisting_failures: [EVIL],
+    new_failures: [],
+    potentially_flaky: ["tests/test_net.py::test_slow"],
+    ci_not_reproduced: [{ test: "tests/test_env.py::test_gpu", reason: "passed in the sandbox without the patch (environment-dependent)" }],
+  };
+
+  it("states only what the file checks prove", () => {
+    render(<TestDiff status="passed_with_preexisting_failures" report={report} />);
+    expect(
+      screen.getByText(
+        "The PR does not modify the remaining failing tests or their associated fixtures. Changes to shared production code may still affect them.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/leaves them alone/)).toBeNull();
+  });
+
+  it("shows changed and disappeared tests", () => {
+    render(
+      <TestDiff
+        status="failed"
+        report={{
+          policy_version: 2,
+          changed_failures: [{ test: "tests/a.py::t", before: ["failed", "call", "AssertionError"], after: ["failed", "call", "TypeError"] }],
+          disappeared: ["tests/b.py::gone"],
+        }}
+      />,
+    );
+    expect(screen.getByText(/tests\/a.py::t: failed \(AssertionError\) → failed \(TypeError\)/)).toBeInTheDocument();
+    expect(screen.getByText("tests/b.py::gone")).toBeInTheDocument();
+  });
+
+  it("lists each group of tests as plain text", () => {
+    const { container } = render(<TestDiff status="passed_with_preexisting_failures" report={report} />);
+    expect(screen.getByText("Passed · pre-existing failures remain")).toBeInTheDocument();
+    expect(screen.getByText("tests/test_cart.py::test_total")).toBeInTheDocument();
+    expect(screen.getByText(EVIL)).toBeInTheDocument();
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText(/Potentially flaky/)).toBeInTheDocument();
+    expect(screen.getByText(/environment-dependent/)).toBeInTheDocument();
+  });
+
+  it("shows why a result was inconclusive", () => {
+    render(<TestDiff status="inconclusive" report={{ policy_version: 1, inconclusive_reason: "the JUnit test report was missing" }} />);
+    expect(screen.getByText("Inconclusive")).toBeInTheDocument();
+    expect(screen.getByText(/report was missing/)).toBeInTheDocument();
+  });
+
+  it("renders nothing for older fixes without a report", () => {
+    const { container } = render(<TestDiff status="passed" report={{}} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

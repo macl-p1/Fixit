@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { Icon } from "@/components/Icon";
 import { ErrorBanner, LoadingBlock } from "@/components/States";
-import { StatusBadge } from "@/components/StatusBadge";
+import { RunStatus } from "@/components/StatusBadge";
 import { day } from "@/lib/format";
 import { useRepositories } from "@/lib/queries";
 
@@ -52,7 +52,7 @@ export default function RepositoriesPage() {
                 </div>
                 <div style={{ display: "grid", gap: 4, justifyItems: "end" }}>
                   <span className="bf-cap">Latest</span>
-                  {repo.latest_status ? <StatusBadge status={repo.latest_status} /> : <span className="bf-muted">—</span>}
+                  {repo.latest_status ? <RunStatus status={repo.latest_status} fixStatus={repo.latest_fix_status} /> : <span className="bf-muted">—</span>}
                 </div>
                 <div style={{ display: "grid", gap: 4, justifyItems: "end", minWidth: 110 }}>
                   <span className="bf-cap">Investigations</span>

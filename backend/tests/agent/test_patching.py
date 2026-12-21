@@ -46,6 +46,19 @@ def diff(path: str, old: str, new: str, *, a: str | None = None, b: str | None =
         (diff("tests/test_cart.py", "def test_total():", "def helper():"), "removes test"),
         ("--- a/tests/test_cart.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", "removes test"),
         ("diff --git a/logo.png b/logo.png\nGIT binary patch\nliteral 1\n", "binary"),
+        # assertions removed from a test (a weakened test must not count as fixed)
+        (diff("tests/test_cart.py", "    assert cart_total([1, 2]) == 3", "    pass"), "assert"),
+        (diff("tests/test_cart.py", "    self.assertEqual(a, b)", "    a, b"), "assert"),
+        # tests switched off through collection
+        (diff("conftest.py", "x = 1", 'collect_ignore = ["tests/test_cart.py"]'), "stop tests"),
+        (
+            diff("pytest.ini", "addopts = -q", "addopts = -q --deselect tests/test_cart.py::t"),
+            "stop tests",
+        ),
+        (diff("pyproject.toml", "x", 'addopts = "--ignore=tests/test_cart.py"'), "stop tests"),
+        (diff("conftest.py", "x", "def pytest_collection_modifyitems(items):"), "pytest hook"),
+        (diff("conftest.py", "x", "def pytest_ignore_collect(collection_path):"), "pytest hook"),
+        (diff("tests/test_cart.py", "def test_total():", "def _test_total():"), "removes test"),
     ],
 )
 def test_rule_violations(patch: str, reason: str) -> None:
@@ -181,3 +194,103 @@ def test_trim_eof_context_leaves_unknown_or_unsafe_paths_alone(tmp_path: Path, t
     ws = _ws_with(tmp_path, "ops.py", "x\n")
     patch = PHANTOM_EOF.replace("ops.py", target.lstrip("/"))
     assert trim_eof_context(ws, patch) == patch
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        # changing an assertion's expected value is fixing the test's logic, not weakening it
+        diff(
+            "tests/test_cart.py",
+            "    assert cart_total([1, 2]) == 4",
+            "    assert cart_total([1, 2]) == 3",
+        ),
+        # removing an assert from production code is not a test change
+        diff("src/shop/cart.py", "    assert items is not None", "    items = items or []"),
+        # mentioning the words in a comment of non-config code is fine
+        diff("src/shop/cart.py", "x = 1", "x = 2  # see collect_ignore docs"),
+    ],
+)
+def test_allowed_test_and_code_changes(patch: str) -> None:
+    result = check_patch_rules(patch)
+    assert result.ok, result.reason
+
+
+# -- H1/H2: forged reports and shrunken collection ------------------------------------------------
+
+FORGE_MAKEREPORT = (
+    "--- a/conftest.py\n+++ b/conftest.py\n@@ -1 +1,6 @@\n x = 1\n"
+    "+@pytest.hookimpl(hookwrapper=True)\n"
+    "+def pytest_runtest_makereport(item, call):\n"
+    "+    outcome = yield\n"
+    "+    outcome.get_result().outcome = 'passed'\n"
+    "+\n"
+)
+FORGE_SESSIONFINISH = (
+    "--- a/tests/conftest.py\n+++ b/tests/conftest.py\n@@ -1 +1,3 @@\n x = 1\n"
+    "+def pytest_sessionfinish(session, exitstatus):\n"
+    "+    session.exitstatus = 0\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("patch", "reason"),
+    [
+        (FORGE_MAKEREPORT, "pytest hook"),
+        (FORGE_SESSIONFINISH, "pytest hook"),
+        # hooks can live in any module that gets loaded as a plugin
+        (
+            diff("src/shop/plugin.py", "x = 1", "def pytest_report_teststatus(report, config):"),
+            "pytest hook",
+        ),
+        (diff("src/shop/cart.py", "x = 1", "@pytest.hookimpl(tryfirst=True)"), "pytest hook"),
+        (diff("conftest.py", "x = 1", 'pytest_plugins = ["shop.plugin"]'), "pytest_plugins"),
+        (
+            diff("tests/test_cart.py", "x = 1", "pytest_plugins = ('shop.plugin',)"),
+            "pytest_plugins",
+        ),
+        # test selection / execution flags in config files
+        (diff("pytest.ini", "addopts = -q", "addopts = -q -x"), "selection"),
+        (diff("pytest.ini", "addopts = -q", "addopts = -q --maxfail=1"), "selection"),
+        (diff("pytest.ini", "addopts = -q", "addopts = -q -p shop.plugin"), "selection"),
+        (diff("setup.cfg", "addopts = -q", "addopts = -q -k 'not slow'"), "selection"),
+        (diff("tox.ini", "addopts = -q", "addopts = -q -m fast"), "selection"),
+        (
+            diff("pyproject.toml", 'testpaths = ["tests"]', 'testpaths = ["tests/unit"]'),
+            "selection",
+        ),
+        (diff("pytest.ini", "x = 1", "python_files = check_*.py"), "selection"),
+        (diff("setup.cfg", "x = 1", "norecursedirs = tests"), "selection"),
+        (diff("pytest.ini", "x = 1", "    -x"), "selection"),  # addopts continuation line
+        # collection suppressed from test modules
+        (
+            diff("tests/test_cart.py", "import shop", 'shop = pytest.importorskip("shop")'),
+            "disable",
+        ),
+        (diff("tests/test_cart.py", "x = 1", "__test__ = False"), "disable"),
+        (diff("tests/test_cart.py", "x", "        self.skipTest('later')"), "disable"),
+        (diff("tests/conftest.py", "x", "    pytest.exit('done', returncode=0)"), "disable"),
+    ],
+)
+def test_report_forging_and_collection_suppression_are_rejected(patch: str, reason: str) -> None:
+    result = check_patch_rules(patch)
+    assert not result.ok, patch
+    assert reason in result.reason
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        # fixtures in conftest.py are ordinary code
+        diff("tests/conftest.py", "    return []", "    return [1, 2]"),
+        # untouched existing settings appear only as context, which is not checked
+        "--- a/pytest.ini\n+++ b/pytest.ini\n@@ -1,2 +1,3 @@\n [pytest]\n addopts = -q -x\n+filterwarnings = error\n",
+        # dependency changes in pyproject.toml are allowed
+        diff("pyproject.toml", '    "requests>=2.30",', '    "requests>=2.31",'),
+        # a word that merely contains a flag-like substring
+        diff("setup.cfg", "name = shop-x", "name = shop-xl"),
+    ],
+)
+def test_ordinary_config_and_fixture_changes_are_allowed(patch: str) -> None:
+    result = check_patch_rules(patch)
+    assert result.ok, result.reason

@@ -176,6 +176,37 @@ def test_dashboard(auth_api: APIClient, world: dict[str, Any]) -> None:
     assert body["pull_requests_created"] == 1
     assert len(body["recent_activity"]) == 4
     assert body["by_status"]["validating"] == 1
+    assert body["fixes_with_preexisting_failures"] == 0
+
+
+def test_dashboard_counts_partial_fixes_separately(
+    auth_api: APIClient, world: dict[str, Any]
+) -> None:
+    from apps.investigations.models import ValidationStatus
+
+    repo = world["a"]["repo"]  # already has one completed investigation with a full pass
+    partial = InvestigationFactory(repository=repo, status=S.COMPLETED)
+    fix = ProposedFixFactory(
+        investigation=partial,
+        validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+    )
+    PullRequestFactory(investigation=partial, proposed_fix=fix)
+
+    body = auth_api.get("/api/dashboard/").json()
+    assert body["successful_fixes"] == 1  # full passes only
+    assert body["fixes_with_preexisting_failures"] == 1
+    assert body["pull_requests_created"] == 2
+    assert body["by_status"]["completed"] == 2
+
+
+def test_fix_detail_exposes_the_validation_report(
+    auth_api: APIClient, world: dict[str, Any]
+) -> None:
+    fix = world["a"]["fix"]
+    fix.validation_report = {"policy_version": 1, "preexisting_failures": ["t.py::x"]}
+    fix.save()
+    body = auth_api.get(f"/api/investigations/{world['a']['inv'].pk}/").json()
+    assert body["fixes"][0]["validation_report"]["preexisting_failures"] == ["t.py::x"]
 
 
 def test_dashboard_for_new_user_is_empty(api: APIClient) -> None:
@@ -214,3 +245,62 @@ def test_sandbox_runs_are_in_detail_and_logs(auth_api: APIClient, world: dict[st
     assert logs["sandbox_runs"][0]["output_tail"] == "1 passed"
     other = world["b"]["inv"]
     assert auth_api.get(f"/api/investigations/{other.pk}/logs/").status_code == 404
+
+
+def test_lists_tell_partial_fixes_from_full_passes(
+    auth_api: APIClient, world: dict[str, Any]
+) -> None:
+    from apps.investigations.models import ValidationStatus
+
+    repo = world["a"]["repo"]
+    full = world["a"]["inv"]
+    full.status = S.COMPLETED
+    full.save()
+    world["a"]["fix"].validation_status = ValidationStatus.PASSED
+    world["a"]["fix"].save()
+    partial = InvestigationFactory(repository=repo, status=S.COMPLETED)
+    fix = ProposedFixFactory(
+        investigation=partial,
+        validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+    )
+    PullRequestFactory(investigation=partial, proposed_fix=fix)
+    running = InvestigationFactory(repository=repo, status=S.VALIDATING)
+    ProposedFixFactory(investigation=running, attempt_number=1, validation_status="failed")
+    ProposedFixFactory(investigation=running, attempt_number=2, validation_status="pending")
+
+    rows = {r["id"]: r for r in auth_api.get("/api/investigations/").json()["results"]}
+    assert rows[full.pk]["fix_status"] == "passed"
+    assert rows[partial.pk]["fix_status"] == "passed_with_preexisting_failures"
+    assert rows[running.pk]["fix_status"] == "pending"  # latest attempt of the current run
+
+    activity = {r["id"]: r for r in auth_api.get("/api/dashboard/").json()["recent_activity"]}
+    assert activity[partial.pk]["fix_status"] == "passed_with_preexisting_failures"
+
+    detail = auth_api.get(f"/api/investigations/{partial.pk}/").json()
+    assert detail["fix_status"] == "passed_with_preexisting_failures"
+
+    repos = auth_api.get("/api/repositories/").json()["results"]
+    (mine,) = [r for r in repos if r["id"] == repo.pk]
+    assert mine["latest_status"] == "validating"
+    assert mine["latest_fix_status"] == "passed_with_preexisting_failures"  # latest PR's fix
+
+
+def test_dashboard_full_passes_plus_partial_equals_completed(
+    auth_api: APIClient, world: dict[str, Any]
+) -> None:
+    from apps.investigations.models import ValidationStatus
+
+    repo = world["a"]["repo"]
+    for _ in range(2):
+        inv = InvestigationFactory(repository=repo, status=S.COMPLETED)
+        fix = ProposedFixFactory(
+            investigation=inv,
+            validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+        )
+        PullRequestFactory(investigation=inv, proposed_fix=fix)
+    body = auth_api.get("/api/dashboard/").json()
+    assert body["fixes_with_preexisting_failures"] == 2
+    assert (
+        body["successful_fixes"] + body["fixes_with_preexisting_failures"]
+        == (body["by_status"]["completed"])
+    )

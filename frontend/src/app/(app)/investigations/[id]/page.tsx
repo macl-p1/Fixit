@@ -19,7 +19,7 @@ import { Elapsed, SecondsAgo } from "@/components/Live";
 import { ErrorBanner, LoadingBlock, NotFound } from "@/components/States";
 import { ApiError } from "@/lib/api/client";
 import { dateTime, duration, shortSha } from "@/lib/format";
-import { fixesFor, MAX_ATTEMPTS, STAGE_NOTE, STAGES, stageIndex } from "@/lib/investigation";
+import { fixesFor, isAccepted, MAX_ATTEMPTS, STAGE_NOTE, STAGES, stageIndex } from "@/lib/investigation";
 import { GITHUB_ORIGIN, githubRepoUrl } from "@/lib/links";
 import { useInvestigation, useInvestigationLogs, usePullRequest, useRetry } from "@/lib/queries";
 import { isFinal, RETRYABLE, statusInfo } from "@/lib/status";
@@ -76,7 +76,8 @@ export default function InvestigationPage() {
   // Final investigations have a fixed duration; live ones tick in <Elapsed> only.
   const elapsed = inv.completed_at ? new Date(inv.completed_at).getTime() - new Date(started).getTime() : 0;
   const stage = stageIndex(status);
-  const passedFix = fixesFor(inv, run).some((f) => f.validation_status === "passed");
+  const passedFix = fixesFor(inv, run).some((f) => isAccepted(f.validation_status));
+  const partialFix = fixesFor(inv, run).some((f) => f.validation_status === "passed_with_preexisting_failures");
   const reason = inv.status_reason ?? "";
   const repoUrl = githubRepoUrl(inv.repository.full_name);
 
@@ -222,7 +223,12 @@ export default function InvestigationPage() {
             ) : null}
 
             {inv.pull_request ? (
-              <PullRequestCard pr={inv.pull_request} base={pr.data?.base_branch ?? inv.branch} head={pr.data?.branch_name} />
+              <PullRequestCard
+                pr={inv.pull_request}
+                base={pr.data?.base_branch ?? inv.branch}
+                head={pr.data?.branch_name}
+                partial={partialFix}
+              />
             ) : null}
             <SandboxCard inv={inv} />
             <PatchCard inv={inv} />

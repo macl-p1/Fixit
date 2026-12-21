@@ -16,7 +16,9 @@ _PY_FILE = r"[\w./-]+\.py"
 _TRACEBACK_FILE = re.compile(rf'File "({_PY_FILE})", line \d+')
 _FILE_LINE = re.compile(rf"(?<![\w./-])(/?{_PY_FILE}):\d+")
 _NODE_ID = re.compile(rf"(?<![\w./-])({_PY_FILE})::[\w\[\]\-.:]+")
-_FAILED_TEST = re.compile(rf"^(?:FAILED|ERROR) ({_PY_FILE}::[^\s]+)")
+# pytest's short summary: "FAILED path.py::test - msg", "ERROR path.py::test - msg", and for a
+# module that failed to collect, "ERROR path.py - msg" (no "::").
+_FAILED_TEST = re.compile(rf"^(?:FAILED|ERROR) ({_PY_FILE}(?:::[^\s]+)?)(?=\s|$)")
 
 _ERROR_LINE = re.compile(
     r"""(?x)
@@ -42,6 +44,8 @@ class ParsedLog:
     error_lines: list[str] = field(default_factory=list)
     file_paths: list[str] = field(default_factory=list)
     failing_tests: list[str] = field(default_factory=list)
+    # Modules that failed to collect (also in failing_tests, as a node ID without "::").
+    collection_errors: list[str] = field(default_factory=list)
 
 
 def clean_line(line: str) -> str:
@@ -106,6 +110,8 @@ def parse_job_log(text: str, *, max_excerpt_chars: int = 40_000) -> ParsedLog:
         failed = _FAILED_TEST.match(line)
         if failed:
             _add_unique(parsed.failing_tests, failed.group(1))
+            if "::" not in failed.group(1):
+                _add_unique(parsed.collection_errors, failed.group(1))
 
         for pattern in (_TRACEBACK_FILE, _FILE_LINE, _NODE_ID):
             for match in pattern.finditer(line):

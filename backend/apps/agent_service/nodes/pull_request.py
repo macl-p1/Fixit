@@ -1,8 +1,8 @@
 from typing import Any
 
 from apps.agent_service.state import AgentState
+from apps.investigations.models import ACCEPTED_VALIDATION, ProposedFix
 from apps.investigations.models import InvestigationStatus as S
-from apps.investigations.models import ProposedFix, ValidationStatus
 from apps.pull_requests.models import PullRequest
 from apps.sandbox_service.models import RunKind, SandboxRun
 
@@ -19,7 +19,7 @@ def create_pull_request(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             ProposedFix.objects.filter(
                 investigation=inv,
                 run_number=inv.run_number,
-                validation_status=ValidationStatus.PASSED,
+                validation_status__in=ACCEPTED_VALIDATION,
             )
             .order_by("-attempt_number")
             .first()

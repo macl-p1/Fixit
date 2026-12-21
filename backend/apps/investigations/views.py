@@ -24,7 +24,7 @@ from .serializers import (
     InvestigationListSerializer,
     InvestigationLogsSerializer,
 )
-from .services import dashboard_summary
+from .services import dashboard_summary, with_fix_status
 from .status import InvalidTransition, StaleStatus, reset_for_retry
 
 
@@ -49,7 +49,7 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
         return InvestigationDetailSerializer
 
     def get_queryset(self) -> models.QuerySet[Investigation]:
-        qs = super().get_queryset()
+        qs = with_fix_status(super().get_queryset())
         if self.action in ("retrieve", "retry"):
             return qs.prefetch_related("status_changes", "fixes", "sandbox_runs")
         if self.action == "logs":
@@ -102,6 +102,7 @@ DashboardSerializer = inline_serializer(
         "connected_repositories": serializers.IntegerField(),
         "total_investigations": serializers.IntegerField(),
         "successful_fixes": serializers.IntegerField(),
+        "fixes_with_preexisting_failures": serializers.IntegerField(),
         "failed_investigations": serializers.IntegerField(),
         "in_progress": serializers.IntegerField(),
         "pull_requests_created": serializers.IntegerField(),

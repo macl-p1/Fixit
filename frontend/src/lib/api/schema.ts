@@ -433,6 +433,7 @@ export interface components {
             connected_repositories: number;
             total_investigations: number;
             successful_fixes: number;
+            fixes_with_preexisting_failures: number;
             failed_investigations: number;
             in_progress: number;
             pull_requests_created: number;
@@ -478,6 +479,7 @@ export interface components {
             /** Format: date-time */
             completed_at?: string | null;
             readonly pull_request: components["schemas"]["PullRequestRef"] | null;
+            readonly fix_status: string | null;
             /** Format: int64 */
             workflow_run_id: number;
             /** Format: int64 */
@@ -511,6 +513,7 @@ export interface components {
             /** Format: date-time */
             completed_at?: string | null;
             readonly pull_request: components["schemas"]["PullRequestRef"] | null;
+            readonly fix_status: string | null;
         };
         InvestigationLogs: {
             readonly id: number;
@@ -624,6 +627,7 @@ export interface components {
             files_changed?: unknown;
             validation_status?: components["schemas"]["ValidationStatusEnum"];
             validation_output?: string;
+            validation_report?: unknown;
             /** Format: int64 */
             exit_code?: number | null;
             /** Format: date-time */
@@ -678,6 +682,7 @@ export interface components {
             /** @default 0 */
             readonly investigation_count: number;
             readonly latest_status: string | null;
+            readonly latest_fix_status: string | null;
         };
         RepositoryRef: {
             readonly id: number;
@@ -704,6 +709,9 @@ export interface components {
             readonly timed_out: boolean;
             readonly output_tail: string;
             readonly junit: unknown;
+            readonly report_status: string;
+            readonly test_results: unknown;
+            readonly rerun_results: unknown;
             readonly error: string;
             readonly image: string;
             readonly duration_ms: number | null;
@@ -745,12 +753,14 @@ export interface components {
         /**
          * @description * `pending` - Pending
          *     * `passed` - Passed
+         *     * `passed_with_preexisting_failures` - Passed; pre-existing failures remain
          *     * `failed` - Tests failed
+         *     * `inconclusive` - Inconclusive
          *     * `patch_failed` - Patch did not apply
          *     * `rejected` - Rejected by patch rules
          * @enum {string}
          */
-        ValidationStatusEnum: "pending" | "passed" | "failed" | "patch_failed" | "rejected";
+        ValidationStatusEnum: "pending" | "passed" | "passed_with_preexisting_failures" | "failed" | "inconclusive" | "patch_failed" | "rejected";
     };
     responses: never;
     parameters: never;

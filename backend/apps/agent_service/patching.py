@@ -18,9 +18,30 @@ from .workspace import Workspace
 GIT_TIMEOUT_SECONDS = 30
 
 _SKIP_MARKERS = re.compile(
-    r"pytest\.mark\.(?:skip|skipif|xfail)|pytest\.(?:skip|xfail)\(|@unittest\.skip|unittest\.SkipTest"
+    r"pytest\.mark\.(?:skip|skipif|xfail)|pytest\.(?:skip|xfail|importorskip|exit)\(|"
+    r"@unittest\.skip|unittest\.SkipTest|\.skipTest\(|\b__test__\s*=\s*False"
 )
+# Code that can rewrite pytest's own results (report outcomes, exit status) or load plugins
+# that do. Checked in every Python file the patch adds lines to: any module can be a plugin.
+_PYTEST_HOOK = re.compile(r"^\s*(?:async\s+)?def\s+pytest_\w+\s*\(|@(?:pytest\.)?hookimpl\b")
+_PYTEST_PLUGINS = re.compile(r"\bpytest_plugins\b")
 _TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w*)\s*\(")
+_ASSERTION = re.compile(r"^\s*(?:assert\b|self\.assert\w+\(|pytest\.raises\()")
+# Ways to stop tests from being collected or run, in pytest's config files.
+_DESELECT = re.compile(
+    r"collect_ignore|--deselect|--ignore(?:-glob)?\b|pytest_collection_modifyitems|"
+    r"pytest_ignore_collect|pytest_deselected"
+)
+_PYTEST_CONFIG = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"}
+_INI_FILES = _PYTEST_CONFIG - {"conftest.py"}
+# Settings and command-line flags that change which tests run or how a run ends. Only added
+# lines are checked, so a repository's existing configuration is left alone.
+_SELECTION = re.compile(
+    r"\b(?:addopts|testpaths|python_files|python_classes|python_functions|norecursedirs|"
+    r"confcutdir|rootdir|required_plugins)\b|"
+    r"(?<![\w-])(?:-p|-x|-k|-m|-c|--maxfail|--exitfirst|--deselect|--ignore(?:-glob)?|"
+    r"--co|--collect-only|--lf|--last-failed|--sw|--stepwise|--runxfail)(?![\w-])"
+)
 _SECRET_NAMES = re.compile(
     r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.npmrc|\.pypirc|"
     r"credentials(?:\..*)?|\.netrc)$"
@@ -153,9 +174,10 @@ def check_patch_rules(
 
     files: list[str] = []
     deleted: list[str] = []
-    added_lines: list[str] = []
-    removed_lines: list[str] = []
+    added: list[tuple[str, str]] = []  # (path, line)
+    removed: list[tuple[str, str]] = []
     old_path: str | None = None
+    current = ""
     in_hunk = False
     for line in patch.splitlines():
         if line.startswith("--- "):
@@ -164,6 +186,7 @@ def check_patch_rules(
         elif line.startswith("+++ "):
             new_path = _strip_prefix(line[4:])
             path = new_path or old_path
+            current = path or ""
             if path and path not in files:
                 files.append(path)
             if new_path is None and old_path:
@@ -172,9 +195,11 @@ def check_patch_rules(
         elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line.startswith("+"):
-            added_lines.append(line[1:])
+            added.append((current, line[1:]))
         elif in_hunk and line.startswith("-"):
-            removed_lines.append(line[1:])
+            removed.append((current, line[1:]))
+    added_lines = [line for _, line in added]
+    removed_lines = [line for _, line in removed]
 
     if not files:
         return PatchCheck(False, "no files found in the diff")
@@ -199,6 +224,27 @@ def check_patch_rules(
     lost = removed_tests - added_tests
     if lost:
         return _fail(result, f"patch removes test functions: {', '.join(sorted(lost))}")
+    for path in files:  # changing an assertion is fine; dropping one weakens the test
+        if not is_test_path(path):
+            continue
+        before = sum(1 for p, line in removed if p == path and _ASSERTION.match(line))
+        after = sum(1 for p, line in added if p == path and _ASSERTION.match(line))
+        if before > after:
+            return _fail(result, f"patch removes assertions from tests in {path}")
+    for path, line in added:
+        name = PurePosixPath(path).name
+        if name.endswith(".py") and _PYTEST_HOOK.search(line):
+            return _fail(
+                result, f"patch adds a pytest hook, which could change test results ({path})"
+            )
+        if name.endswith(".py") and _PYTEST_PLUGINS.search(line):
+            return _fail(
+                result, f"patch adds pytest_plugins, which could change test results ({path})"
+            )
+        if name in _PYTEST_CONFIG and _DESELECT.search(line):
+            return _fail(result, f"patch would stop tests from being collected or run ({path})")
+        if name in _INI_FILES and _SELECTION.search(line):
+            return _fail(result, f"patch changes pytest's test selection or execution ({path})")
 
     if len(files) > max_files:
         return _fail(result, f"patch touches {len(files)} files (limit {max_files})")

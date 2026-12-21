@@ -7,7 +7,7 @@ import { ago, shortSha } from "@/lib/format";
 import { isFinal } from "@/lib/status";
 
 import { Icon } from "./Icon";
-import { StatusBadge } from "./StatusBadge";
+import { RunStatus } from "./StatusBadge";
 
 type Row = Schemas["InvestigationList"];
 
@@ -29,7 +29,7 @@ export function InvestigationRow({ row, now, variant = "dashboard" }: { row: Row
   const live = !isFinal(row.status);
   return (
     <Link className={live ? "bf-row bf-row-live" : "bf-row"} href={`/investigations/${row.id}`}>
-      <StatusBadge status={row.status} />
+      <RunStatus status={row.status} fixStatus={row.fix_status} />
       <div style={{ minWidth: 0 }}>
         {variant === "dashboard" ? (
           <>

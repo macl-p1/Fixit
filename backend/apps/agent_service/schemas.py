@@ -33,6 +33,10 @@ class RootCause(BaseModel):
     confidence: float = Field(description="0.0-1.0 estimate that this diagnosis is correct.")
     evidence: list[str] = Field(description="Log lines or code that support the diagnosis.")
     fix_strategy: str = Field(description="The minimal change that should fix it.")
+    target_tests: list[str] = Field(
+        description="The CI failing tests this diagnosis explains and the fix must make pass, "
+        "copied exactly from the CI failing tests list. Empty if no failing test is involved."
+    )
 
 
 class PatchProposal(BaseModel):

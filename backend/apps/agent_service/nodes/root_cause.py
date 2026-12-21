@@ -17,6 +17,11 @@ def identify_root_cause(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         "identify_root_cause_user",
         analysis=as_json(state.get("error_analysis", {})),
         notes=str(context.get("notes", "")),
+        ci_tests=untrusted(
+            "ci_failing_tests", "\n".join(state.get("parsed_log", {}).get("failing_tests", []))
+        )
+        if state.get("parsed_log", {}).get("failing_tests")
+        else "(none reported)",
         log=untrusted("ci_log", state["logs"]),
         files=files or "(no files)",
     )
@@ -40,7 +45,10 @@ def identify_root_cause(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         update_fields=["error_type", "root_cause", "affected_files", "explanation", "confidence"]
     )
 
-    ctx.summary = f"{root.error_type}; confidence {confidence:.2f}; files {root.affected_files}"
+    ctx.summary = (
+        f"{root.error_type}; confidence {confidence:.2f}; files {root.affected_files}; "
+        f"targets {root.target_tests[:5]}"
+    )
     update: dict[str, Any] = {"root_cause": root.model_dump(), "confidence": confidence}
     threshold = float(settings.BUILDFIX_MIN_CONFIDENCE)
     if not root.affected_files:

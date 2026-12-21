@@ -66,6 +66,8 @@ def test_pytest_gets_junit_and_no_cache() -> None:
         "-q",
         "-p",
         "no:cacheprovider",
+        "-o",
+        "junit_family=xunit1",
         f"--junitxml={JUNIT_PATH}",
     ]
     assert with_reporting(["ruff", "check", "."]) == ["ruff", "check", "."]
@@ -148,6 +150,115 @@ def test_rewritten_pytest_still_gets_junit() -> None:
     from apps.sandbox_service.commands import in_venv
 
     assert with_reporting(in_venv(["pytest", "-q"]))[-2:] == [
-        "no:cacheprovider",
+        "junit_family=xunit1",
         f"--junitxml={JUNIT_PATH}",
     ]
+
+
+def test_rerun_command_runs_only_the_given_tests() -> None:
+    from apps.sandbox_service.commands import RERUN_JUNIT_PATH, is_allowed_rerun, rerun_command
+
+    argv = rerun_command(["tests/test_a.py::test_x", "tests/test_a.py::TestK::test_p[a b]"])
+    assert argv == [
+        "python",
+        "-P",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "junit_family=xunit1",
+        f"--junitxml={RERUN_JUNIT_PATH}",
+        "tests/test_a.py::test_x",
+        "tests/test_a.py::TestK::test_p[a b]",
+    ]
+    assert is_allowed_rerun(argv)
+
+
+@pytest.mark.parametrize(
+    "node_id",
+    [
+        "-p",
+        "--rootdir=/",
+        "-x.py::t",
+        "/etc/passwd.py::x",
+        "../x/test_a.py::t",
+        "tests/test_a.py::t\nx",
+        "tests/../test_a.py::t",
+        "tests/test_a.txt::t",
+        "",
+        "tests/test_a.py::" + "x" * 600,
+    ],
+)
+def test_rerun_refuses_unsafe_node_ids(node_id: str) -> None:
+    from apps.sandbox_service.commands import is_allowed_rerun, rerun_command, safe_node_id
+
+    assert not safe_node_id(node_id)
+    with pytest.raises(ValueError):
+        rerun_command([node_id])
+    assert not is_allowed_rerun(["python", "-P", "-m", "pytest", node_id])
+
+
+@pytest.mark.parametrize(
+    ("check", "carried"),
+    [
+        (["pytest", "-q", "-c", "ci/pytest.ini", "tests/unit"], ["-c", "ci/pytest.ini"]),
+        (["pytest", "--rootdir=backend", "-x", "-k", "cart"], ["--rootdir=backend"]),
+        (["pytest", "--rootdir", "backend", "-m", "fast"], ["--rootdir", "backend"]),
+        (["python", "-m", "pytest", "-p", "shop.plugin", "-q"], ["-p", "shop.plugin"]),
+        (
+            ["pytest", "--config-file=ci.ini", "-o", "xfail_strict=true"],
+            ["--config-file=ci.ini", "-o", "xfail_strict=true"],
+        ),
+        (["pytest", "--import-mode=importlib", "tests"], ["--import-mode=importlib"]),
+        (["pytest", "-q"], []),
+    ],
+)
+def test_rerun_keeps_the_ci_configuration_and_swaps_only_the_selection(
+    check: list[str], carried: list[str]
+) -> None:
+    from apps.sandbox_service.commands import RERUN_JUNIT_PATH, is_allowed_rerun, rerun_command
+
+    argv = rerun_command(["tests/test_a.py::test_x"], check=check)
+    assert argv == [
+        "python",
+        "-P",
+        "-m",
+        "pytest",
+        "-q",
+        *carried,
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "junit_family=xunit1",
+        f"--junitxml={RERUN_JUNIT_PATH}",
+        "tests/test_a.py::test_x",
+    ]
+    assert is_allowed_rerun(argv)
+    # selection flags from the CI command (-x, -k, -m, paths) never come along
+    assert not {"-x", "-k", "-m", "cart", "fast", "tests/unit", "tests"} & set(argv[5:])
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["-c", "/etc/passwd"], ["--rootdir=../.."], ["-k", "x"], ["-p"], ["--basetemp", "x"]],
+)
+def test_rerun_check_refuses_other_or_unsafe_options(extra: list[str]) -> None:
+    from apps.sandbox_service.commands import RERUN_JUNIT_PATH, is_allowed_rerun
+
+    argv = [
+        "python",
+        "-P",
+        "-m",
+        "pytest",
+        "-q",
+        *extra,
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "junit_family=xunit1",
+        f"--junitxml={RERUN_JUNIT_PATH}",
+        "tests/test_a.py::test_x",
+    ]
+    assert not is_allowed_rerun(argv)

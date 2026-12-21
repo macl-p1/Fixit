@@ -137,10 +137,12 @@ class FakeAPI:
 
     def _stream(self, entry: dict[str, Any]) -> Iterator[bytes]:
         inner = entry["cmd"][4:] if entry["cmd"][:2] == ["timeout", "-k"] else entry["cmd"]
-        if inner[:1] == ["head"] and inner[-1] == "/tmp/junit.xml":
-            code, output = (
-                (1, b"") if self.client.junit is None else (0, self.client.junit.encode())
-            )
+        if inner[:1] == ["head"] and inner[-1].startswith("/tmp/junit"):
+            files = {"/tmp/junit.xml": self.client.junit, **self.client.files}
+            content = files.get(inner[-1])
+            limit = int(inner[2]) if inner[1:2] == ["-c"] else None
+            data = b"" if content is None else content.encode()[:limit]
+            code, output = (1, b"") if content is None else (0, data)
         else:
             code, output = self.client.handler(inner)
         entry["exit"] = code
@@ -151,9 +153,15 @@ class FakeAPI:
 
 
 class FakeClient:
-    def __init__(self, handler: ExecHandler = default_handler, junit: str | None = None) -> None:
+    def __init__(
+        self,
+        handler: ExecHandler = default_handler,
+        junit: str | None = None,
+        files: dict[str, str] | None = None,
+    ) -> None:
         self.handler = handler
         self.junit = junit
+        self.files = dict(files or {})
         self.events: list[str] = []
         self.keep_network = False
         self.fail_create = False

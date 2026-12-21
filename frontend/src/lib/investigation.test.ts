@@ -40,3 +40,15 @@ describe("timeline", () => {
     expect(steps[1]?.reason).toBe("All 3 patch attempts failed validation");
   });
 });
+
+describe("validation statuses", () => {
+  it("knows the new statuses and which ones may become a PR", async () => {
+    const { VALIDATION, isAccepted } = await import("./investigation");
+    expect(VALIDATION.passed_with_preexisting_failures?.label).toBe("Passed · pre-existing failures remain");
+    expect(VALIDATION.inconclusive?.label).toBe("Inconclusive");
+    expect(isAccepted("passed")).toBe(true);
+    expect(isAccepted("passed_with_preexisting_failures")).toBe(true);
+    expect(isAccepted("inconclusive")).toBe(false);
+    expect(isAccepted(undefined)).toBe(false);
+  });
+});

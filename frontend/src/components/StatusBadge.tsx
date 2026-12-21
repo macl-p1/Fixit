@@ -20,3 +20,20 @@ export function StatusBadge({ status, label }: { status: string | undefined; lab
     </span>
   );
 }
+
+/** An investigation's status, with a completed run whose PR leaves pre-existing failures shown
+ *  as a warning ("Partial fix") instead of a plain success. */
+export function RunStatus({ status, fixStatus }: { status: string | undefined; fixStatus?: string | null }) {
+  if (status === "completed" && fixStatus === "passed_with_preexisting_failures") {
+    return (
+      <span
+        className="bf-badge bf-badge-warning"
+        title="The targeted CI failures are fixed, but tests that already failed still fail"
+      >
+        <Icon name="alert" />
+        Partial fix
+      </span>
+    );
+  }
+  return <StatusBadge status={status} />;
+}

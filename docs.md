@@ -4,6 +4,99 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Review fixes: test-failure diff (2026-12-21)
+
+A read-only review found 4 high, 4 medium and 4 low issues in the uncommitted diff engine. All are fixed, each with regression tests.
+
+### High
+- **H1, forged results.** `check_patch_rules` rejects any added `def pytest_…` hook or `@hookimpl` and any added `pytest_plugins` in any Python file (a plugin can live anywhere). It also rejects added test-selection settings and flags in `pytest.ini` / `pyproject.toml` / `setup.cfg` / `tox.ini` (`addopts`, `testpaths`, `python_files`, `norecursedirs`, `-p`, `-x`, `--maxfail`, `-k`, `-m`, …). Only added lines are checked, so existing settings stay.
+- **H2, tests that disappear.** Any test in the baseline that doesn't run with the patch rejects it. So does a smaller test count, which covers tests without an identity. `importorskip`, `__test__ = False`, `skipTest` and `pytest.exit` are now patch-rule rejections.
+- **H3, target reproduction.** `passed` now needs each claimed target to have failed in a readable baseline. CI's `ERROR path.py` lines become module targets, which count as fixed only when every test in the module runs and passes. An environment repair (CI failed an assertion, the sandbox couldn't collect) is `inconclusive`. With no targets, `passed` needs CI to have named no failing tests and the baseline to show a test failure; the basis (`whole_check`) is stated in the PR.
+- **H4, flaky regressions.** A new failure that passes on its own is now `inconclusive`: no PR. It stays visible as "potentially flaky" in the report and the UI. The isolated re-run is kept.
+
+### Medium
+- **M1, changed failures.** Each failing test stores `failure: {kind, exception}` (call/setup/teardown/collection plus the exception type from the traceback's last line). No message or trace is kept. A pre-existing failure whose outcome, kind or exception changes is a regression.
+- **M2, wording.** The PR and UI now say "The PR does not modify the remaining failing tests or their associated fixtures. Changes to shared production code may still affect them."
+- **M3, migration.** `investigations/0003` maps the new statuses to `failed` before narrowing on rollback. Tested forward, back and forward again on SQLite and PostgreSQL 16 with both new statuses in the data.
+- **M4, unmatched targets.** A target missing from both runs (cut parametrized IDs, progress prefixes, ambiguous matches) is `inconclusive`. Only a target present before and missing after is `failed`.
+
+### Low
+- **L1, matching.** Suffix matching needs one consistent folder offset across all matched CI tests. Mixed exact and suffix matches, different offsets, or a sandbox that also has tests in the CI path's own top folder are ambiguous.
+- **L2, re-runs.** The isolated re-run keeps the CI command's `-c`/`--config-file`, `--rootdir`, `-p`, `-o` and `--import-mode`, and swaps only the test selection. It is checked again by `is_allowed_rerun`.
+- **L3, lists.** Investigation lists, dashboard activity and the investigation detail carry `fix_status`; repositories carry `latest_fix_status`. A partial fix shows a "Partial fix" warning badge. The dashboard says "Full passes", and full passes plus partial fixes equal completed investigations. `evals.py` explains why only `passed` counts.
+- **L4, stale baselines.** A baseline runs whenever the run has none, which also fixes an older bug: no baseline ran when attempt 1 never reached the sandbox. It also runs when the only baseline is a pytest one from before per-test results. Stale data is never evidence. The Phase 6 deploy notes in PLAN.md cover in-flight investigations and the rollback.
+
+### Verified
+- Backend: 690 passed, 1 skipped on SQLite; 691 passed on PostgreSQL 16 (throwaway container). ruff, ruff format and mypy are clean, and `makemigrations --check` is clean.
+- Real Docker (`make test-docker`): 11 passed, including every containment test and real pytest fingerprints.
+- Frontend: 47 Vitest tests; ESLint and `tsc` clean.
+- Not done: a real GitHub run. It needs the owner's OK.
+
+### What's new
+- `apps/agent_service/validation_policy.py`: `match_tests`, failure fingerprints, `basis`, disappeared tests.
+- `log_parser.ParsedLog.collection_errors`.
+- `nodes/validate.py`: `needs_baseline` and `latest_baseline`.
+- `investigations/services.with_fix_status`; `fix_status` and `latest_fix_status` in the API.
+- Frontend: `RunStatus` badge.
+- Tests: `tests/test_migrations.py`.
+- No new dependencies.
+
+---
+
+## Upgrade: test-failure diff engine (2026-12-21, Phase 3 validation)
+
+### What was done
+- **Per-test results.** pytest now runs with `-o junit_family=xunit1`, so every test in the JUnit report carries its `file`, and the exact node ID is rebuilt from file + classname + name. `apps/sandbox_service/junit.py` parses the report with `xml.etree` (DTDs and entities refused, 5 MB cap, 20,000 tests max) into `node_id`, `outcome` (passed/failed/error/skipped), `classname` and `duration`. No messages or output are stored. A test whose identity can't be trusted (classname doesn't match the file, looks like a secret, too long) gets `node_id = null`.
+- **Report status.** Every pytest run records `report_status`: `ok`, `missing`, `malformed`, `incomplete` or `ambiguous`. Missing results stay `null`, never an empty list.
+- **Bounded report read.** The executor reads the report with its own head-limited read. The old path went through the 80 KB output tail, so big reports were silently cut.
+- **Targets.** The diagnosis (`RootCause`) now returns `target_tests`: the CI failing tests it explains. The model sees the CI list in an untrusted block; only tests CI actually reported count.
+- **Acceptance policy** (`apps/agent_service/validation_policy.py`, a pure function):
+  - `passed`: every target passes and nothing fails.
+  - `passed_with_preexisting_failures`: targets failed before and pass now; every remaining failure also failed in the baseline (by node ID); both reports are reliable; and the patch doesn't touch the remaining failing tests' files, the `conftest.py` above them or `fixtures/` folders above them.
+  - `failed` or `inconclusive` otherwise. Both are retried, and neither opens a PR. Exit codes and counts alone never accept a pytest check.
+- **Flaky check.** When the patched run has failures that weren't in the baseline, the sandbox re-runs just those (≤ 10) once, in the same container, still offline. Passing on its own → "potentially flaky"; failing again → rejected; no usable report → inconclusive.
+- **Patch rules** (`patching.py`). Two new rejections:
+  - fewer assertions in a test file (changing an assertion is still allowed);
+  - `collect_ignore`, `--deselect`, `--ignore` or collection hooks added to pytest config files.
+- **PR body.** For partial fixes it opens with a warning that CI may stay red. Every PR now gets a validation summary and lists of targets fixed, pre-existing failures, potentially flaky tests and CI failures not reproduced, all from captured results only.
+- **API, dashboard and UI:**
+  - API: `validation_report` on fixes; `report_status`, `test_results` and `rerun_results` on sandbox runs.
+  - Dashboard: `successful_fixes` counts full passes only, and `fixes_with_preexisting_failures` is new.
+  - UI: a test breakdown in the sandbox card, a labelled PR card, the new badges, and a dashboard line.
+
+### Verified
+- Backend: 610 passed, 1 skipped (needs PostgreSQL); ruff, ruff format and mypy clean; `makemigrations --check` clean.
+- Real Docker (`make test-docker`): 11 passed. That's every containment test, plus a new one running real pytest in the sandbox image (xunit1 node IDs, per-test outcomes, isolated offline re-run).
+- Parser tests use real pytest xunit1 reports saved in `backend/tests/sandbox/junit/`.
+- Frontend: 42 Vitest tests; ESLint and `tsc` clean.
+- **Not done:** a real GitHub run against a repo with an unrelated failing test. It needs the owner's OK and uses OpenAI.
+
+### What changed from the spec
+- New validation statuses `passed_with_preexisting_failures` and `inconclusive`. `ProposedFix.validation_status` grew from 16 to 40 characters.
+- A timed-out patched run is now `inconclusive` instead of `failed`. It's still retried.
+- A pytest check that exits 0 but has no usable report is no longer accepted.
+- `successful_fixes` on the dashboard excludes partial fixes.
+- SPEC §3.4, §3.5, §3.6, §3.7, §3.8, §4.1 and §5.1 updated.
+
+### What's new
+- **Files:**
+  - `apps/sandbox_service/junit.py` and `apps/agent_service/validation_policy.py`;
+  - migrations `investigations/0003_per_test_results` and `sandbox_service/0002_per_test_results`;
+  - tests `tests/sandbox/test_junit.py` and `tests/agent/test_validation_policy.py`, with fixtures in `tests/sandbox/junit/`.
+- **Fields:**
+  - `SandboxRun.report_status`, `test_results` and `rerun_results`;
+  - `ProposedFix.validation_report`;
+  - `RootCause.target_tests`.
+- No new dependencies.
+
+### Limits
+- File checks cover tests' own files and fixtures only; a change to shared code can still affect a remaining failing test indirectly.
+- If a collection error stops the baseline early (pytest exit 2), the baseline can't vouch for anything. Such a run can still reach `passed` (the common ImportError case), but never `passed_with_preexisting_failures`.
+- CI test IDs come from pytest's `FAILED`/`ERROR` summary lines in the job log. IDs with spaces are cut there and end up unmatched, so the result is inconclusive.
+- (Superseded by the review fixes above: a new failure that passes alone is now inconclusive, never a PR.)
+
+---
+
 ## Phase 4 — GitHub integration + PRs (2026-12-20)
 
 ### What was done

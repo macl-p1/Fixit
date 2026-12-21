@@ -3,7 +3,16 @@
 import { useState } from "react";
 
 import type { Schemas } from "@/lib/api/client";
-import { fixesFor, MAX_ATTEMPTS, NODE_LABEL, sandboxProof, timeline, VALIDATION } from "@/lib/investigation";
+import {
+  fixesFor,
+  isAccepted,
+  MAX_ATTEMPTS,
+  NODE_LABEL,
+  readReport,
+  sandboxProof,
+  timeline,
+  VALIDATION,
+} from "@/lib/investigation";
 
 import { GitHubLink } from "../ExternalLink";
 import { Icon } from "../Icon";
@@ -11,7 +20,17 @@ import { CopyButton, DiffView } from "./CodeBlocks";
 
 type Detail = Schemas["InvestigationDetail"];
 
-export function PullRequestCard({ pr, base, head }: { pr: Schemas["PullRequestRef"]; base: string; head?: string }) {
+export function PullRequestCard({
+  pr,
+  base,
+  head,
+  partial = false,
+}: {
+  pr: Schemas["PullRequestRef"];
+  base: string;
+  head?: string;
+  partial?: boolean;
+}) {
   return (
     <section className="bf-pr" aria-label="Pull request">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
@@ -20,7 +39,9 @@ export function PullRequestCard({ pr, base, head }: { pr: Schemas["PullRequestRe
             <Icon name="pr" size={22} />
           </span>
           <div>
-            <h2 className="bf-h" style={{ fontSize: 18 }}>Validated fix ready for review</h2>
+            <h2 className="bf-h" style={{ fontSize: 18 }}>
+              {partial ? "Fix ready for review · pre-existing failures remain" : "Validated fix ready for review"}
+            </h2>
             <div className="bf-cap">
               Pull request #{pr.number}
               {head ? (
@@ -47,7 +68,71 @@ export function PullRequestCard({ pr, base, head }: { pr: Schemas["PullRequestRe
           BuildFix never merges: review and merge it yourself.
         </span>
       </div>
+      {partial ? (
+        <p className="bf-cap" style={{ margin: 0, color: "var(--status-warning-fg)" }}>
+          This PR fixes the targeted CI failures, but tests that already failed without it still fail, so its CI
+          checks may remain red.
+        </p>
+      ) : null}
     </section>
+  );
+}
+
+function TestList({ title, names, note }: { title: string; names: string[]; note?: string }) {
+  if (!names.length) return null;
+  return (
+    <div style={{ display: "grid", gap: 4 }}>
+      <div className="bf-cap" style={{ color: "var(--ink)", fontWeight: 500 }}>
+        {title} ({names.length})
+      </div>
+      {note ? <div className="bf-cap">{note}</div> : null}
+      <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 2 }}>
+        {names.slice(0, 50).map((n) => (
+          <li key={n} className="bf-mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>
+            {n}
+          </li>
+        ))}
+        {names.length > 50 ? <li className="bf-cap">…and {names.length - 50} more</li> : null}
+      </ul>
+    </div>
+  );
+}
+
+/** Test-by-test comparison behind a fix's validation status. */
+export function TestDiff({ status, report }: { status: string; report: unknown }) {
+  const r = readReport(report);
+  if (!r) return null;
+  const v = VALIDATION[status] ?? VALIDATION.pending!;
+  return (
+    <div style={{ display: "grid", gap: 12, marginTop: 14 }} aria-label="Test results">
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="bf-cap">Test results</span>
+        <span className={v.cls}>{v.label}</span>
+      </div>
+      {r.inconclusive_reason ? <p className="bf-cap" style={{ margin: 0 }}>{r.inconclusive_reason}</p> : null}
+      <TestList title="Target failures fixed" names={r.targets_fixed} />
+      <TestList
+        title="Pre-existing failures remaining"
+        names={r.preexisting_failures}
+        note="The PR does not modify the remaining failing tests or their associated fixtures. Changes to shared production code may still affect them."
+      />
+      <TestList title="New failures" names={r.new_failures} />
+      <TestList
+        title="Failures that changed"
+        names={r.changed_failures.map((c) => `${c.test}: ${c.before} → ${c.after}`)}
+        note="Already failed without the patch, but fail differently with it."
+      />
+      <TestList title="Tests that stopped running" names={r.disappeared} />
+      <TestList
+        title="Potentially flaky"
+        names={r.potentially_flaky}
+        note="Failed in the full run with the patch but passed when re-run on their own: a flaky test or an order-dependent regression. No pull request is opened for this."
+      />
+      <TestList
+        title="CI failures not reproduced"
+        names={r.ci_not_reproduced.map((x) => `${x.test}: ${x.reason}`)}
+      />
+    </div>
   );
 }
 
@@ -123,6 +208,7 @@ export function SandboxCard({ inv }: { inv: Detail }) {
           waiting("With fix (patched)")
         )}
       </div>
+      {proof.fix ? <TestDiff status={proof.fix.validation_status ?? "pending"} report={proof.fix.validation_report} /> : null}
       {proof.output ? (
         <details style={{ marginTop: 14 }}>
           <summary className="bf-cap" style={{ cursor: "pointer" }}>Sandbox output</summary>
@@ -265,7 +351,7 @@ export function EarlierRuns({ inv }: { inv: Detail }) {
     <>
       {Array.from({ length: run - 1 }, (_, i) => i + 1).map((n) => {
         const fixes = fixesFor(inv, n);
-        const passed = fixes.some((f) => f.validation_status === "passed");
+        const passed = fixes.some((f) => isAccepted(f.validation_status));
         return (
           <details key={n} className="bf-card" style={{ padding: "16px 20px" }}>
             <summary style={{ cursor: "pointer", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>

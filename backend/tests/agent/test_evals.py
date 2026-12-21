@@ -76,6 +76,7 @@ def test_harness_runs_a_case_and_rolls_back(tmp_path: Path, settings: object) ->
                 explanation="cleand vs cleaned",
                 confidence=0.95,
                 evidence=[],
+                target_tests=["tests/test_core.py::test_greeting"],
                 fix_strategy="fix typo",
             ),
             PatchProposal(
@@ -128,7 +129,22 @@ def test_harness_with_inline_sandbox_scores_validated_fixes(
     class Exec:
         def run(self, job):  # type: ignore[no-untyped-def]
             ok = not job.label.endswith("baseline")
-            return SandboxResult(phase="test", install_ok=True, exit_code=0 if ok else 1, output="")
+            outcome = "passed" if ok else "failed"
+            return SandboxResult(
+                phase="test",
+                install_ok=True,
+                exit_code=0 if ok else 1,
+                output="",
+                report_status="ok",
+                test_results=[
+                    {
+                        "node_id": "tests/test_core.py::test_greeting",
+                        "outcome": outcome,
+                        "classname": "tests.test_core",
+                        "duration": 0.01,
+                    }
+                ],
+            )
 
     case_dir = fixtures_dir() / "name_error"
     llm = FakeLLMClient(
@@ -149,6 +165,7 @@ def test_harness_with_inline_sandbox_scores_validated_fixes(
                 explanation="x",
                 confidence=0.95,
                 evidence=[],
+                target_tests=["tests/test_core.py::test_greeting"],
                 fix_strategy="fix typo",
             ),
             PatchProposal(

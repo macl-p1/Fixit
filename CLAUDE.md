@@ -61,7 +61,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 2. **Secrets stay out:** GitHub App key, installation tokens and LLM keys never go into prompts, logs, DB rows, exceptions or sandbox containers.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.
-5. **Every patch passes the patch rules (SPEC §3.5), `git apply --check`, and sandbox validation before a PR.**
+5. **Every patch passes the patch rules (SPEC §3.5), `git apply --check`, and sandbox validation before a PR.** Validation for pytest checks is the test-failure diff (SPEC §3.6, `validation_policy.py`): only `passed` and `passed_with_preexisting_failures` open a PR. Never accept on exit codes or counts alone, never treat a missing report as an empty suite, and never map `passed_with_preexisting_failures` to `passed`. Every accepted status needs the claimed targets reproduced in a readable baseline; tests may not disappear; potentially flaky new failures are `inconclusive`; patches may not add pytest hooks, `pytest_plugins` or test-selection settings.
    Outbound HTTP goes through the allowlisted GitHub client or the OpenAI SDK only; downloads are size-capped.
 6. **Logs and test output are redacted** before reaching the LLM, DB or app logs.
 7. **Tenant isolation:** API querysets go through `OrgScopedMixin` / `scope_to_user`. Never fetch by a URL id without scoping.

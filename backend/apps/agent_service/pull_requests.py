@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from apps.github_integration.client import BOT_BRANCH_PREFIX, GitHubError, RefExists
-from apps.investigations.models import Investigation, ProposedFix
+from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.pull_requests.models import PullRequest
 
 from .patching import check_patch_rules, git_apply
@@ -22,6 +22,12 @@ from .redact import redact
 
 MAX_BODY_CHARS = 60_000  # GitHub's limit is 65,536
 MAX_OUTPUT_CHARS = 4_000
+MAX_LISTED_TESTS = 50
+PREEXISTING_WARNING = (
+    "> [!WARNING]\n"
+    "> This PR fixes the targeted CI failures, but the repository's test suite remains failing "
+    "due to pre-existing failures. The PR's CI checks may remain red."
+)
 _MENTION = re.compile(r"(?<![\w@./-])@(?=[A-Za-z0-9])")  # @user, @org/team; not e-mail addresses
 _TRUNCATED = "\n\n_…truncated. Full details are in BuildFix._"
 
@@ -69,6 +75,90 @@ def _run_line(label: str, run: Any) -> str:
     return f"- {label}: exit {run.exit_code} ({counts})"
 
 
+def _code(text: str) -> str:
+    """Inline code that stays inert whatever backticks the (repository-controlled) name has."""
+    text = redact(text)
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if longest else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _test_list(title: str, names: list[str], note: str = "") -> str:
+    if not names:
+        return ""
+    lines = [f"- {_code(n)}" for n in names[:MAX_LISTED_TESTS]]
+    if len(names) > MAX_LISTED_TESTS:
+        lines.append(f"- …and {len(names) - MAX_LISTED_TESTS} more")
+    return f"### {title}\n\n" + (f"{note}\n\n" if note else "") + "\n".join(lines)
+
+
+def _side(label: str, counts: dict[str, Any]) -> str:
+    if not counts.get("ran"):
+        return f"- {label}: not run"
+    exit_text = f"exit {counts.get('exit_code')}"
+    if "tests" not in counts:
+        return f"- {label}: {exit_text} (no per-test report)"
+    return f"- {label}: {exit_text}, {counts.get('failed', 0)} of {counts['tests']} tests failed"
+
+
+REMAINING_NOTE = (
+    "These already failed the same way without the fix and still fail. The PR does not modify "
+    "the remaining failing tests or their associated fixtures. Changes to shared production code "
+    "may still affect them."
+)
+BASIS = {
+    "targets": "Basis: the target tests failed without the fix and pass with it, and every test "
+    "that ran without the fix still runs.",
+    "whole_check": "Basis: CI's log named no failing tests, so there are no target tests. The "
+    "check failed without the fix (with test failures in the sandbox report) and the whole "
+    "collected suite passes with it.",
+    "exit_code": "Basis: the check (not pytest, so no per-test report) failed without the fix "
+    "and exits 0 with it.",
+}
+
+
+def validation_sections(fix: ProposedFix) -> list[str]:
+    """Test-level results from the validation report. Nothing is listed that wasn't captured."""
+    report = fix.validation_report or {}
+    if not report.get("policy_version"):
+        return []
+    fixed = list(report.get("targets_fixed", []))
+    remaining = list(report.get("preexisting_failures", []))
+    new = list(report.get("new_failures", []))
+    not_reproduced = list(report.get("ci_not_reproduced", []))
+    summary = [
+        "### Validation summary",
+        _side("Baseline (without the fix)", report.get("baseline", {})),
+        _side("Patched (with the fix)", report.get("patched", {})),
+        f"- New failures introduced: {len(new) if new else 'none'}",
+        f"- Target failures resolved: {len(fixed)}",
+        f"- Pre-existing failures remaining: {len(remaining)}",
+    ]
+    parts = ["\n".join(summary)]
+    basis = BASIS.get(str(report.get("basis", "")))
+    if basis:
+        parts.append(basis)
+    if fix.validation_status == ValidationStatus.PASSED:
+        parts.append("The whole check passes with the fix.")
+    parts += [
+        _test_list("Target failures fixed", fixed, "Failed without the fix and pass with it:"),
+        _test_list("Pre-existing failures remaining", remaining, REMAINING_NOTE),
+    ]
+    if not_reproduced:
+        lines = [
+            f"- {_code(str(item.get('test', '')))}: {_safe(str(item.get('reason', '')))}"
+            for item in not_reproduced[:MAX_LISTED_TESTS]
+        ]
+        parts.append(
+            "### CI failures not reproduced\n\n"
+            "Reported as failing by CI but not failing in the sandbox without the fix, so this "
+            "PR can't claim to fix them (environment-dependent or not matched):\n\n"
+            + "\n".join(lines)
+        )
+    return [p for p in parts if p]
+
+
 def build_body(
     investigation: Investigation,
     fix: ProposedFix,
@@ -78,7 +168,9 @@ def build_body(
     limit: int = MAX_BODY_CHARS,
 ) -> str:
     output = redact(fix.validation_output or "")[-MAX_OUTPUT_CHARS:]
+    partial = fix.validation_status == ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES
     parts = [
+        PREEXISTING_WARNING if partial else "",
         f"BuildFix investigated a failed run of **{_safe(investigation.workflow_name) or 'CI'}** "
         f"on `{_safe(investigation.branch) or '?'}` at `{investigation.commit_sha[:7]}` "
         f"(workflow run {investigation.workflow_run_id}).",
@@ -93,6 +185,7 @@ def build_body(
         "The failing check was run in an isolated sandbox:",
         _run_line("Without the fix", baseline),
         _run_line("With the fix", patched),
+        *validation_sections(fix),
         "<details><summary>Sandbox output (with the fix)</summary>\n\n"
         + _fenced(neutralize_mentions(output))
         + "\n\n</details>",

@@ -2,6 +2,7 @@
 
 import io
 import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from apps.sandbox_service.executor import (
     SandboxLimits,
     container_options,
 )
+from apps.sandbox_service.junit import ReportStatus
 from tests.sandbox.fake_docker import FakeClient
 
 LIMITS = SandboxLimits(
@@ -116,6 +118,7 @@ def test_happy_path_order_and_results() -> None:
     test_exec = next(e for e in client.api.execs.values() if "pytest" in e["cmd"])
     assert test_exec["kwargs"]["user"] == "10001:10001"
     assert "-p" in test_exec["cmd"] and "--junitxml=/tmp/junit.xml" in test_exec["cmd"]
+    assert "junit_family=xunit1" in test_exec["cmd"]
 
 
 def test_creates_the_network_if_missing() -> None:
@@ -240,3 +243,99 @@ def test_network_check_needs_an_exact_name_match() -> None:
     ]
     DockerExecutor(client=client, limits=LIMITS).run(job())
     assert "create network buildfix-sandbox" in client.events
+
+
+SAMPLES = Path(__file__).parent / "junit"
+REAL = (SAMPLES / "xunit1.xml").read_text()
+RERUN = (SAMPLES / "rerun.xml").read_text()
+
+
+def failing(cmd: list[str]) -> tuple[int, bytes]:
+    return (1, b"2 failed\n") if "pytest" in cmd else (0, b"ok\n")
+
+
+def test_per_test_results_are_returned() -> None:
+    result = DockerExecutor(client=FakeClient(failing, junit=REAL), limits=LIMITS).run(job())
+    assert result.report_status == ReportStatus.OK
+    assert result.junit == {"tests": 9, "failures": 2, "errors": 1, "skipped": 2}
+    outcomes = {t["node_id"]: t["outcome"] for t in result.test_results or []}
+    assert outcomes["tests/test_a.py::test_param[2]"] == "failed"
+    assert result.rerun is None  # nothing to compare against: no re-run
+
+
+@pytest.mark.parametrize(
+    ("junit", "status"),
+    [(None, ReportStatus.MISSING), ("<not xml", ReportStatus.MALFORMED)],
+)
+def test_report_problems_are_named_not_hidden(junit: str | None, status: str) -> None:
+    result = DockerExecutor(client=FakeClient(failing, junit=junit), limits=LIMITS).run(job())
+    assert result.report_status == status and result.test_results is None
+
+
+def test_oversized_report_is_incomplete() -> None:
+    big = REAL.replace("</testsuite>", "<!--" + "x" * 5_000_100 + "--></testsuite>")
+    result = DockerExecutor(client=FakeClient(failing, junit=big), limits=LIMITS).run(job())
+    assert result.report_status == ReportStatus.INCOMPLETE and result.test_results is None
+
+
+def test_non_pytest_checks_have_no_report_status() -> None:
+    result = DockerExecutor(client=FakeClient(junit=REAL), limits=LIMITS).run(
+        job(check=["ruff", "check", "."])
+    )
+    assert result.report_status == "" and result.test_results is None
+
+
+def test_only_new_failures_are_rerun_once_offline() -> None:
+    client = FakeClient(failing, junit=REAL, files={"/tmp/junit-rerun.xml": RERUN})
+    known = ["tests/test_a.py::test_fail", "tests/test_a.py::test_err"]
+    result = DockerExecutor(client=client, limits=LIMITS).run(job_with(known))
+
+    reruns = [e for e in client.events if "--junitxml=/tmp/junit-rerun.xml" in e]
+    assert len(reruns) == 1
+    assert reruns[0].endswith("--junitxml=/tmp/junit-rerun.xml tests/test_a.py::test_param[2]")
+    assert client.events.index("disconnect buildfix-sandbox") < client.events.index(reruns[0])
+    rerun = result.rerun or {}
+    assert rerun["tests"] == ["tests/test_a.py::test_param[2]"]
+    assert rerun["status"] == ReportStatus.OK
+    assert {t["node_id"]: t["outcome"] for t in rerun["results"]}[
+        "tests/test_a.py::test_param[2]"
+    ] == "failed"
+
+
+def test_no_rerun_when_every_failure_was_already_failing() -> None:
+    client = FakeClient(failing, junit=REAL, files={"/tmp/junit-rerun.xml": RERUN})
+    known = [
+        "tests/test_a.py::test_fail",
+        "tests/test_a.py::test_err",
+        "tests/test_a.py::test_param[2]",
+    ]
+    result = DockerExecutor(client=client, limits=LIMITS).run(job_with(known))
+    assert result.rerun is None
+    assert not [e for e in client.events if "junit-rerun" in e]
+
+
+def test_rerun_without_a_report_is_recorded_as_such() -> None:
+    client = FakeClient(failing, junit=REAL)
+    result = DockerExecutor(client=client, limits=LIMITS).run(job_with([]))
+    rerun = result.rerun or {}
+    assert rerun["status"] == ReportStatus.MISSING and rerun["results"] is None
+    assert len(rerun["tests"]) == 3
+
+
+def test_too_many_new_failures_are_not_rerun() -> None:
+    cases = "".join(
+        f'<testcase classname="tests.test_m" name="t{i}" file="tests/test_m.py">'
+        '<failure message="x"/></testcase>'
+        for i in range(12)
+    )
+    junit = f'<testsuite tests="12" failures="12" errors="0" skipped="0">{cases}</testsuite>'
+    client = FakeClient(failing, junit=junit)
+    result = DockerExecutor(client=client, limits=LIMITS).run(job_with([]))
+    assert (result.rerun or {})["status"] == "skipped"
+    assert not [e for e in client.events if "junit-rerun" in e]
+
+
+def job_with(known: list[str]) -> SandboxJob:
+    base = job()
+    base.known_failures = known
+    return base

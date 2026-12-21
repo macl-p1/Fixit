@@ -141,6 +141,9 @@ def score(
         type_ok = any(t.lower() in error_type.lower() for t in expected.get("error_type_any", []))
         files_ok = bool(set(affected) & set(expected.get("affected_files_any", [])))
         diagnosis_ok = type_ok and files_ok
+    # Only a full pass counts as validated here. Every eval fixture is a repo with one seeded
+    # failure and an otherwise green suite, so the right fix makes the whole check pass; a
+    # partial fix (pre-existing failures remain) would mean something else broke.
     validated = inv.fixes.filter(validation_status="passed").exists()
     if fixable:
         # With the sandbox a validated fix goes on to a (faked) PR; without it, stops at validating.

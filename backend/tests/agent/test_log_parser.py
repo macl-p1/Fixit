@@ -122,3 +122,29 @@ def test_ignores_paths_outside_the_repo() -> None:
         'File "/home/runner/work/r/r/pkg/ok.py", line 9\n'
     )
     assert parse_job_log(log).file_paths == ["pkg/ok.py"]
+
+
+COLLECTION_LOG = """\
+2024-05-01T10:00:06.0000000Z ##[group]Run pytest -q
+2024-05-01T10:00:06.3000000Z ##[endgroup]
+2024-05-01T10:00:07.0000000Z ==================================== ERRORS ====================================
+2024-05-01T10:00:07.1000000Z _____________________ ERROR collecting tests/test_cart.py ______________________
+2024-05-01T10:00:07.2000000Z E   ModuleNotFoundError: No module named 'shop.carts'
+2024-05-01T10:00:07.3000000Z =========================== short test summary info ============================
+2024-05-01T10:00:07.4000000Z ERROR tests/test_cart.py - ModuleNotFoundError: No module named 'shop.carts'
+2024-05-01T10:00:07.5000000Z ERROR tests/test_api.py::test_setup - RuntimeError: db
+2024-05-01T10:00:07.6000000Z !!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!!
+2024-05-01T10:00:07.8000000Z ##[error]Process completed with exit code 2.
+"""
+
+
+def test_module_level_collection_errors_are_failing_tests_and_marked() -> None:
+    parsed = parse_job_log(COLLECTION_LOG)
+    assert parsed.failing_tests == ["tests/test_cart.py", "tests/test_api.py::test_setup"]
+    assert parsed.collection_errors == ["tests/test_cart.py"]
+
+
+def test_progress_lines_are_not_summary_lines() -> None:
+    log = "[gw0] [ 50%] FAILED tests/test_cart.py::test_total\nERROR collecting tests/x.py\n"
+    parsed = parse_job_log(log)
+    assert parsed.failing_tests == [] and parsed.collection_errors == []

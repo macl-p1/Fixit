@@ -10,19 +10,24 @@ from django.conf import settings
 from langgraph.types import interrupt
 
 from apps.agent_service.state import AgentState
+from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.investigations.models import InvestigationStatus as S
-from apps.investigations.models import ProposedFix, ValidationStatus
 from apps.investigations.status import max_patch_attempts
-from apps.sandbox_service.commands import check_command
+from apps.sandbox_service.commands import check_command, is_pytest
 from apps.sandbox_service.install import install_commands
 from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
 from apps.sandbox_service.services import write_archive
 
 from ..patching import git_apply
 from ..redact import redact
+from ..validation_policy import evaluate
 from .base import NodeContext
 
 VALIDATED_REASON = "Validated: the check passes in the sandbox."
+PREEXISTING_REASON = (
+    "Validated with pre-existing failures: {fixed} targeted test(s) now pass and nothing new "
+    "fails, but {remaining} test(s) that already failed without the patch still fail."
+)
 NOT_REPRODUCIBLE = (
     "The failing check passed in the sandbox without any change, so the failure couldn't be "
     "reproduced there (it may depend on the CI environment). Not proposing an unvalidated fix."
@@ -81,7 +86,7 @@ def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             ),
         }
         installs = {"patched": install_commands(work)}
-        if attempt == 1:
+        if needs_baseline(inv, check_command(state.get("parsed_log", {}).get("command"))):
             archives["baseline"] = write_archive(
                 pristine.root, investigation_id=inv.pk, run_number=inv.run_number, label="baseline"
             )
@@ -108,11 +113,40 @@ def _runs(ctx: NodeContext) -> dict[str, SandboxRun]:
     }
 
 
+def _baseline(ctx: NodeContext) -> SandboxRun | None:
+    """The run's latest baseline (normally from attempt 1, reused by later attempts)."""
+    return latest_baseline(ctx.investigation)
+
+
+def latest_baseline(inv: Investigation) -> SandboxRun | None:
+    return (
+        SandboxRun.objects.filter(
+            investigation=inv, run_number=inv.run_number, kind=RunKind.BASELINE
+        )
+        .order_by("-attempt_number")
+        .first()
+    )
+
+
+def needs_baseline(inv: Investigation, check: list[str]) -> bool:
+    """Run a baseline with this attempt when the run has none yet (attempt 1, or earlier
+    attempts never reached the sandbox) or only a stale one: a pytest baseline stored before
+    per-test results existed (empty report_status) can't be compared against (SPEC §3.6)."""
+    baseline = latest_baseline(inv)
+    if baseline is None:
+        return True
+    return (
+        baseline.status == RunStatus.FINISHED
+        and is_pytest(list(baseline.check_command or check))
+        and not baseline.report_status
+    )
+
+
 def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     inv = ctx.investigation
     attempt = _attempt(ctx)
-    needed = [RunKind.PATCHED] + ([RunKind.BASELINE] if attempt == 1 else [])
     archives = state.get("sandbox_archives", {})
+    needed = [RunKind.PATCHED] + ([RunKind.BASELINE] if "baseline" in archives else [])
     installs = state.get("sandbox_installs", {})
     fix = _fix(ctx)
     created = False
@@ -176,27 +210,38 @@ def evaluate_validation(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             ctx.summary = "baseline passed: not reproducible"
             return {"final_status": S.UNABLE_TO_FIX, "status_reason": NOT_REPRODUCIBLE}
 
+    verdict = evaluate(
+        baseline=_baseline(ctx),
+        patched=patched,
+        ci_failures=list(state.get("parsed_log", {}).get("failing_tests", [])),
+        claimed=list(state.get("root_cause", {}).get("target_tests", [])),
+        changed_files=list(fix.files_changed or []),
+    )
     fix.exit_code = patched.exit_code
     fix.validation_output = patched.output_tail
-    if patched.install_ok and patched.exit_code == 0 and not patched.timed_out:
-        fix.validation_status = ValidationStatus.PASSED
-        fix.save(update_fields=["validation_status", "validation_output", "exit_code"])
-        ctx.summary = f"attempt {attempt}: passed ({patched.junit or 'no junit'})"
-        return {"validated": True, "status_reason": VALIDATED_REASON}
+    fix.validation_status = verdict.status
+    fix.validation_report = verdict.report
+    fix.save(
+        update_fields=["validation_status", "validation_output", "validation_report", "exit_code"]
+    )
+    if verdict.accepted:
+        reason = (
+            VALIDATED_REASON
+            if verdict.status == ValidationStatus.PASSED
+            else PREEXISTING_REASON.format(
+                fixed=len(verdict.report["targets_fixed"]),
+                remaining=len(verdict.report["preexisting_failures"])
+                + len(verdict.report["potentially_flaky"]),
+            )
+        )
+        ctx.summary = f"attempt {attempt}: {verdict.status} ({patched.junit or 'no junit'})"
+        return {"validated": True, "status_reason": reason}
 
-    fix.validation_status = ValidationStatus.FAILED
-    fix.save(update_fields=["validation_status", "validation_output", "exit_code"])
-    if not patched.install_ok:
-        problem = "dependencies could not be installed with the patch applied"
-    elif patched.timed_out:
-        problem = "the check timed out in the sandbox"
-    else:
-        problem = f"the check still fails in the sandbox (exit {patched.exit_code})"
-    ctx.summary = f"attempt {attempt}: {problem}"
+    ctx.summary = f"attempt {attempt}: {verdict.status}: {verdict.problem[:200]}"
     tail = patched.output_tail[-FEEDBACK_CHARS:]
     return _retry_or_give_up(
         ctx,
-        problem,
-        f"Your previous patch (attempt {attempt}) applied, but {problem}.\n\n"
-        f"Sandbox output:\n{tail}",
+        verdict.problem,
+        f"Your previous patch (attempt {attempt}) applied, but it was not accepted: "
+        f"{verdict.problem}.\n\nSandbox output:\n{tail}",
     )

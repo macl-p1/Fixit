@@ -34,7 +34,12 @@ def fetch_failure_logs(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
 
     per_job = MAX_COMBINED_CHARS // len(jobs)
     sections: list[str] = []
-    merged: dict[str, list[str]] = {"error_lines": [], "file_paths": [], "failing_tests": []}
+    merged: dict[str, list[str]] = {
+        "error_lines": [],
+        "file_paths": [],
+        "failing_tests": [],
+        "collection_errors": [],
+    }
     failed_step = command = None
     for job in jobs:
         try:

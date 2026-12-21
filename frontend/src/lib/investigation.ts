@@ -9,11 +9,67 @@ export const MAX_ATTEMPTS = 3;
 
 export const VALIDATION: Record<string, { cls: string; label: string }> = {
   passed: { cls: "bf-badge bf-badge-success", label: "Passed" },
+  passed_with_preexisting_failures: { cls: "bf-badge bf-badge-warning", label: "Passed · pre-existing failures remain" },
   failed: { cls: "bf-badge bf-badge-danger", label: "Tests failed" },
+  inconclusive: { cls: "bf-badge bf-badge-neutral", label: "Inconclusive" },
   patch_failed: { cls: "bf-badge bf-badge-danger", label: "Patch did not apply" },
   rejected: { cls: "bf-badge bf-badge-danger", label: "Rejected by patch rules" },
   pending: { cls: "bf-badge bf-badge-progress", label: "Pending" },
 };
+
+/** Validation results that may become a pull request. */
+export function isAccepted(status: string | null | undefined): boolean {
+  return status === "passed" || status === "passed_with_preexisting_failures";
+}
+
+export type ValidationReport = {
+  policy_version?: number;
+  targets_fixed?: string[];
+  preexisting_failures?: string[];
+  new_failures?: string[];
+  potentially_flaky?: string[];
+  ci_not_reproduced?: { test: string; reason: string }[];
+  changed_failures?: { test: string; before: string; after: string }[];
+  disappeared?: string[];
+  inconclusive_reason?: string;
+};
+
+function describeFailure(value: unknown): string {
+  if (!Array.isArray(value)) return "?";
+  const [outcome, , exception] = value.map((v) => String(v ?? ""));
+  return exception && exception !== "unknown" ? `${outcome} (${exception})` : outcome || "?";
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** The fix's test-level report, or null for fixes from before it existed. */
+export function readReport(value: unknown): Required<Omit<ValidationReport, "policy_version">> | null {
+  if (!value || typeof value !== "object") return null;
+  const r = value as Record<string, unknown>;
+  if (!r.policy_version) return null;
+  const notReproduced = Array.isArray(r.ci_not_reproduced)
+    ? r.ci_not_reproduced
+        .filter((x): x is { test: unknown; reason: unknown } => !!x && typeof x === "object")
+        .map((x) => ({ test: String(x.test ?? ""), reason: String(x.reason ?? "") }))
+    : [];
+  const changed = Array.isArray(r.changed_failures)
+    ? r.changed_failures
+        .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+        .map((x) => ({ test: String(x.test ?? ""), before: describeFailure(x.before), after: describeFailure(x.after) }))
+    : [];
+  return {
+    changed_failures: changed,
+    disappeared: strings(r.disappeared),
+    targets_fixed: strings(r.targets_fixed),
+    preexisting_failures: strings(r.preexisting_failures),
+    new_failures: strings(r.new_failures),
+    potentially_flaky: strings(r.potentially_flaky),
+    ci_not_reproduced: notReproduced,
+    inconclusive_reason: typeof r.inconclusive_reason === "string" ? r.inconclusive_reason : "",
+  };
+}
 
 /** The six-segment stage track on a running investigation. */
 export const STAGES = ["Fetch logs", "Analyze", "Write patch", "Validate", "Open PR", "Done"];
@@ -140,8 +196,10 @@ export function sandboxProof(inv: Detail) {
     right = after.pass ? `With fix: ${pj.tests - bad} of ${pj.tests} passed` : `With fix: ${bad} of ${pj.tests} still fail`;
   } else right = `With fix: ${after.pass ? "passed" : "still failing"}`;
 
+  const fix = fixesFor(inv, run).find((f) => f.attempt_number === latestAttempt);
   return {
     attempt: latestAttempt,
+    fix,
     command,
     verdict: `${left} → ${right}`,
     base,

@@ -220,3 +220,48 @@ def test_bare_pytest_sees_installed_dependencies(docker_client) -> None:  # type
         pytest.skip(f"no internet for the install phase: {result.output[-300:]}")
     assert result.exit_code == 0, result.output
     assert result.junit == {"tests": 1, "errors": 0, "skipped": 0, "failures": 0}
+
+
+def test_real_per_test_results_and_isolated_rerun(docker_client) -> None:  # type: ignore[no-untyped-def]
+    """Real pytest in the real image: xunit1 node IDs, per-test outcomes, and the offline
+    re-run of a failure that wasn't in the baseline."""
+    files = {
+        "tests/__init__.py": "",
+        "tests/test_mix.py": (
+            "import pytest\n\n"
+            "def test_ok():\n    assert True\n\n"
+            "def test_old():\n    assert 1 == 2\n\n"
+            "@pytest.mark.parametrize('x', [1, 2])\n"
+            "def test_new(x):\n    assert x == 1\n\n"
+            "class TestK:\n    def test_m(self):\n        assert True\n"
+        ),
+    }
+    job = SandboxJob(
+        archive=repo(files),
+        check=["python", "-m", "pytest", "-q"],
+        install=VENV,
+        label="docker-test-per-test",
+        known_failures=["tests/test_mix.py::test_old"],
+    )
+    result = DockerExecutor(client=docker_client, limits=LIMITS).run(job)
+    assert result.exit_code == 1 and result.report_status == "ok", result.output
+    outcomes = {t["node_id"]: t["outcome"] for t in result.test_results or []}
+    assert outcomes == {
+        "tests/test_mix.py::test_ok": "passed",
+        "tests/test_mix.py::test_old": "failed",
+        "tests/test_mix.py::test_new[1]": "passed",
+        "tests/test_mix.py::test_new[2]": "failed",
+        "tests/test_mix.py::TestK::test_m": "passed",
+    }
+    fingerprints = {t["node_id"]: t.get("failure") for t in result.test_results or []}
+    assert fingerprints["tests/test_mix.py::test_old"] == {
+        "kind": "call",
+        "exception": "AssertionError",
+    }
+    assert fingerprints["tests/test_mix.py::test_ok"] is None
+    rerun = result.rerun or {}
+    assert rerun["tests"] == ["tests/test_mix.py::test_new[2]"]
+    assert rerun["status"] == "ok", result.output
+    assert [(t["node_id"], t["outcome"]) for t in rerun["results"]] == [
+        ("tests/test_mix.py::test_new[2]", "failed")
+    ]

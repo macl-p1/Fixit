@@ -82,10 +82,24 @@ class StatusChange(models.Model):
 
 class ValidationStatus(models.TextChoices):
     PENDING = "pending", "Pending"
-    PASSED = "passed", "Passed"
+    PASSED = "passed", "Passed"  # the whole check passed with the patch
+    # The targeted CI failures are fixed and nothing new fails, but tests that already failed
+    # without the patch still fail. Opens a PR that says so; never counted as a full pass.
+    PASSED_WITH_PREEXISTING_FAILURES = (
+        "passed_with_preexisting_failures",
+        "Passed; pre-existing failures remain",
+    )
     FAILED = "failed", "Tests failed"
+    INCONCLUSIVE = "inconclusive", "Inconclusive"  # results not reliable enough to decide
     PATCH_FAILED = "patch_failed", "Patch did not apply"
     REJECTED = "rejected", "Rejected by patch rules"
+
+
+# Validation results that may become a pull request.
+ACCEPTED_VALIDATION = (
+    ValidationStatus.PASSED,
+    ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+)
 
 
 class ProposedFix(models.Model):
@@ -98,9 +112,12 @@ class ProposedFix(models.Model):
     explanation = models.TextField(blank=True)
     files_changed = models.JSONField(default=list, blank=True)
     validation_status = models.CharField(
-        max_length=16, choices=ValidationStatus.choices, default=ValidationStatus.PENDING
+        max_length=40, choices=ValidationStatus.choices, default=ValidationStatus.PENDING
     )
     validation_output = models.TextField(blank=True)  # redacted stdout/stderr tail
+    # Test-level comparison behind validation_status (targets fixed, pre-existing and new
+    # failures, flaky tests, CI failures not reproduced). Empty for older fixes.
+    validation_report = models.JSONField(default=dict, blank=True)
     exit_code = models.IntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

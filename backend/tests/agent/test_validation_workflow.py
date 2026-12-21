@@ -10,6 +10,7 @@ from apps.agent_service.llm.fake import FakeLLMClient
 from apps.agent_service.runner import AgentDeps, run_agent
 from apps.agent_service.sandbox_dispatch import InlineSandbox
 from apps.investigations.models import (
+    AgentExecution,
     Investigation,
     ProposedFix,
     StatusChange,
@@ -26,22 +27,37 @@ from tests.factories import GitHubInstallationFactory, InvestigationFactory, Rep
 
 pytestmark = pytest.mark.django_db
 
-PASS = SandboxResult(
-    phase="test",
-    install_ok=True,
-    exit_code=0,
-    output="1 passed",
-    junit={"tests": 1, "failures": 0, "errors": 0, "skipped": 0},
-    duration_ms=900,
-)
-FAIL = SandboxResult(
-    phase="test",
-    install_ok=True,
-    exit_code=1,
-    output="FAILED tests/test_cart.py::test_total - assert 4 == 3",
-    junit={"tests": 1, "failures": 1, "errors": 0, "skipped": 0},
-    duration_ms=900,
-)
+TARGET = "tests/test_cart.py::test_total"
+OTHER = "tests/test_other.py::test_unrelated"
+NEW = "tests/test_new.py::test_new"
+
+
+def outcomes_for(**outcomes: str) -> list[dict[str, Any]]:
+    names = {"target": TARGET, "other": OTHER, "new": NEW}
+    return [
+        {"node_id": names[k], "outcome": v, "classname": "", "duration": 0.01}
+        for k, v in outcomes.items()
+    ]
+
+
+def result(exit_code: int, results: list[dict[str, Any]], **extra: Any) -> SandboxResult:
+    failures = sum(r["outcome"] == "failed" for r in results)
+    return SandboxResult(
+        phase="test",
+        install_ok=True,
+        exit_code=exit_code,
+        output=f"{failures} failed" if failures else f"{len(results)} passed",
+        junit={"tests": len(results), "failures": failures, "errors": 0, "skipped": 0},
+        report_status="ok",
+        test_results=results,
+        duration_ms=900,
+        **extra,
+    )
+
+
+PASS = result(0, outcomes_for(target="passed"))
+FAIL = result(1, outcomes_for(target="failed"))
+FAIL.output = "FAILED tests/test_cart.py::test_total - assert 4 == 3"
 NO_INSTALL = SandboxResult(
     phase="install",
     install_ok=False,
@@ -198,12 +214,16 @@ def test_three_failed_validations_end_as_unable_to_fix(
     investigation.refresh_from_db()
     assert investigation.status == S.UNABLE_TO_FIX
     assert "3 patch attempts" in investigation.status_reason
-    assert (
-        ProposedFix.objects.filter(
-            investigation=investigation, validation_status=ValidationStatus.FAILED
-        ).count()
-        == 3
+    statuses = list(
+        ProposedFix.objects.filter(investigation=investigation)
+        .order_by("attempt_number")
+        .values_list("validation_status", flat=True)
     )
+    assert statuses == [
+        ValidationStatus.FAILED,
+        ValidationStatus.INCONCLUSIVE,  # a timeout proves nothing either way
+        ValidationStatus.FAILED,
+    ]
     timed_out = SandboxRun.objects.get(investigation=investigation, attempt_number=2)
     assert timed_out.timed_out is True
 
@@ -315,3 +335,168 @@ def test_patch_applied_to_a_copy_not_the_pristine_workspace(
     # Attempt 2 starts from the original code again (the first patch is not stacked).
     assert all(job.archive.count(b"return sum(items)\n") == 1 for job in patched_jobs)
     assert not any(p.is_dir() for p in (tmp_path / "agent").iterdir())  # workspaces cleaned up
+
+
+# -- the test-failure diff, end to end ------------------------------------------------------------
+
+
+def test_unrelated_preexisting_failure_still_opens_a_clearly_labelled_pr(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(
+        baseline=result(1, outcomes_for(target="failed", other="failed")),
+        patched=[result(1, outcomes_for(target="passed", other="failed"))],
+    )
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+
+    investigation.refresh_from_db()
+    assert investigation.status == S.COMPLETED
+    fix = ProposedFix.objects.get(investigation=investigation)
+    assert fix.validation_status == ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES
+    assert fix.validation_report["targets_fixed"] == [TARGET]
+    assert fix.validation_report["preexisting_failures"] == [OTHER]
+    evaluate = AgentExecution.objects.get(
+        investigation=investigation, node_name="evaluate_validation"
+    )
+    assert "passed_with_preexisting_failures" in evaluate.output_summary
+    (body,) = [b["body"] for b in github.pull_bodies.values()]
+    assert body.startswith("> [!WARNING]")
+    assert OTHER in body and "may remain red" in body
+    patched_job = next(j for j in executor.jobs if j.label.endswith("patched"))
+    assert patched_job.known_failures == [TARGET, OTHER]
+
+
+def test_new_failure_is_retried_then_a_clean_patch_passes(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    rerun = {"tests": [NEW], "status": "ok", "results": outcomes_for(new="failed")}
+    executor = ScriptedExecutor(
+        baseline=result(1, outcomes_for(target="failed", new="passed")),
+        patched=[
+            result(1, outcomes_for(target="passed", new="failed"), rerun=rerun),
+            result(0, outcomes_for(target="passed", new="passed")),
+        ],
+    )
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, GOOD])
+    run(investigation, llm, github, InlineSandbox(executor))
+
+    investigation.refresh_from_db()
+    assert investigation.status == S.COMPLETED and investigation.retry_count == 1
+    first, second = ProposedFix.objects.filter(investigation=investigation).order_by(
+        "attempt_number"
+    )
+    assert first.validation_status == ValidationStatus.FAILED
+    assert first.validation_report["new_failures"] == [NEW]
+    assert second.validation_status == ValidationStatus.PASSED
+    assert NEW in llm.calls[4].user  # the model is told which test it broke
+
+
+def test_missing_report_never_passes_on_exit_code_alone(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    no_report = SandboxResult(
+        phase="test", install_ok=True, exit_code=0, output="ok", report_status="missing"
+    )
+    executor = ScriptedExecutor(baseline=FAIL, patched=[no_report, no_report, no_report])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, GOOD, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert not github.pulls
+    assert set(
+        ProposedFix.objects.filter(investigation=investigation).values_list(
+            "validation_status", flat=True
+        )
+    ) == {ValidationStatus.INCONCLUSIVE}
+
+
+# -- L4 and the baseline: never compare against missing or stale evidence --------------------------
+
+
+def test_baseline_runs_on_the_first_attempt_that_reaches_the_sandbox(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, STALE, GOOD]),  # attempt 1 doesn't apply
+        github,
+        InlineSandbox(executor),
+    )
+    kinds = list(
+        SandboxRun.objects.filter(investigation=investigation).values_list("attempt_number", "kind")
+    )
+    assert sorted(kinds) == [(2, "baseline"), (2, "patched")]
+
+
+def test_needs_baseline(investigation: Investigation) -> None:
+    from apps.agent_service.nodes.validate import needs_baseline
+
+    check = ["pytest", "-q"]
+    assert needs_baseline(investigation, check)  # none yet
+
+    def baseline(attempt: int, report: str, command: list[str]) -> SandboxRun:
+        return SandboxRun.objects.create(
+            investigation=investigation,
+            run_number=1,
+            attempt_number=attempt,
+            kind=RunKind.BASELINE,
+            status=RunStatus.FINISHED,
+            check_command=command,
+            report_status=report,
+        )
+
+    baseline(1, "", check)  # stored before per-test results existed: stale
+    assert needs_baseline(investigation, check)
+    baseline(2, "ok", check)  # a fresh one replaces it
+    assert not needs_baseline(investigation, check)
+
+
+def test_stale_lint_baseline_is_still_usable(investigation: Investigation) -> None:
+    from apps.agent_service.nodes.validate import needs_baseline
+
+    SandboxRun.objects.create(
+        investigation=investigation,
+        run_number=1,
+        attempt_number=1,
+        kind=RunKind.BASELINE,
+        status=RunStatus.FINISHED,
+        check_command=["ruff", "check", "."],
+        report_status="",
+    )
+    assert not needs_baseline(investigation, ["ruff", "check", "."])  # no per-test report anyway
+
+
+# -- H4 end to end: a potentially flaky new failure never opens a PR --------------------------------
+
+
+def test_potentially_flaky_new_failure_never_opens_a_pr(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    flaky = {"tests": [NEW], "status": "ok", "results": outcomes_for(new="passed")}
+    after = result(1, outcomes_for(target="passed", other="failed", new="failed"), rerun=flaky)
+    executor = ScriptedExecutor(
+        baseline=result(1, outcomes_for(target="failed", other="failed", new="passed")),
+        patched=[after, after, after],
+    )
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, GOOD, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert not github.pulls
+    fixes = ProposedFix.objects.filter(investigation=investigation)
+    assert {f.validation_status for f in fixes} == {ValidationStatus.INCONCLUSIVE}
+    assert all(f.validation_report["potentially_flaky"] == [NEW] for f in fixes)

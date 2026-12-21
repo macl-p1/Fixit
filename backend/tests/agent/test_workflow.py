@@ -69,6 +69,7 @@ ROOT = RootCause(
     confidence=0.92,
     evidence=["E       assert 4 == 3", "return sum(items) + 1"],
     fix_strategy="Return sum(items).",
+    target_tests=["tests/test_cart.py::test_total"],
 )
 GOOD = PatchProposal(
     patch=GOOD_PATCH, explanation="Drop the + 1.", files_changed=["src/shop/cart.py"]

@@ -17,7 +17,6 @@ This is not a complete security boundary for arbitrary untrusted code (see SPEC 
 import contextlib
 import logging
 import math
-import re
 import socket
 import threading
 import time
@@ -28,8 +27,19 @@ from django.conf import settings
 
 from apps.agent_service.redact import redact
 
-from .commands import JUNIT_PATH, in_venv, is_allowed, with_reporting
+from .commands import (
+    JUNIT_PATH,
+    RERUN_JUNIT_PATH,
+    in_venv,
+    is_allowed,
+    is_allowed_rerun,
+    is_pytest,
+    rerun_command,
+    safe_node_id,
+    with_reporting,
+)
 from .install import is_allowed_install
+from .junit import MAX_REPORT_BYTES, Report, ReportStatus, parse_report
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +47,9 @@ SANDBOX_USER = "10001:10001"
 MAX_OUTPUT_CHARS = 20_000
 _TIMEOUT_EXIT_CODES = {124, 137}
 _KILL_GRACE_SECONDS = 5
-_JUNIT_ATTR = re.compile(r'\b(tests|failures|errors|skipped)="(\d+)"')
+MAX_RERUN_TESTS = 10
+MAX_RERUN_SECONDS = 300
+_BAD_OUTCOMES = ("failed", "error")
 
 ENVIRONMENT = {
     "HOME": "/tmp",  # noqa: S108 - the container's private, size-capped tmpfs
@@ -84,6 +96,9 @@ class SandboxJob:
     check: list[str]
     install: list[list[str]]
     label: str
+    # Patched runs only: node IDs that already failed in the baseline. Any other failing test
+    # is re-run once on its own to tell a regression from a flaky test. None = no re-run.
+    known_failures: list[str] | None = None
 
 
 @dataclass
@@ -94,6 +109,9 @@ class SandboxResult:
     timed_out: bool = False
     output: str = ""
     junit: dict[str, int] | None = None
+    report_status: str = ""  # pytest checks only: a junit.ReportStatus value
+    test_results: list[dict[str, Any]] | None = None  # None = no usable per-test results
+    rerun: dict[str, Any] | None = None
     duration_ms: int = 0
     error: str = ""
     install_commands: list[list[str]] = field(default_factory=list)
@@ -144,17 +162,6 @@ def _tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return "… [output truncated]\n" + (cut[newline + 1 :] if newline >= 0 else cut)
 
 
-def _parse_junit(raw: bytes) -> dict[str, int] | None:
-    text = raw[:1_000_000].decode("utf-8", errors="replace")
-    match = re.search(r"<testsuite\b[^>]*>", text)
-    if not match:
-        return None
-    attrs = dict(_JUNIT_ATTR.findall(match.group(0)))
-    if "tests" not in attrs:
-        return None
-    return {key: int(attrs.get(key, "0")) for key in ("tests", "failures", "errors", "skipped")}
-
-
 class DockerExecutor:
     def __init__(self, client: Any = None, limits: SandboxLimits | None = None) -> None:
         if client is None:
@@ -182,7 +189,9 @@ class DockerExecutor:
             container = self.client.containers.create(
                 **container_options(self.limits, {"buildfix.job": job.label})
             )
-            deadline = self.limits.install_timeout + self.limits.test_timeout + 60
+            deadline = (
+                self.limits.install_timeout + self.limits.test_timeout + self._rerun_timeout() + 90
+            )
             watchdog = threading.Timer(deadline, self._kill, args=(container,))
             watchdog.daemon = True
             watchdog.start()
@@ -223,7 +232,15 @@ class DockerExecutor:
                 output.append("[process was killed: likely the memory limit]")
             if result.timed_out:
                 output.append(f"[check timed out after {self.limits.test_timeout}s]")
-            result.junit = self._junit(container)
+            if is_pytest(command):
+                report = self._report(container, JUNIT_PATH)
+                result.junit = report.summary
+                result.report_status = report.status
+                result.test_results = report.tests if report.status == ReportStatus.OK else None
+                if job.known_failures is not None and not result.timed_out and code in (0, 1):
+                    result.rerun = self._rerun_new_failures(
+                        container, result.test_results, job.known_failures, output, job.check
+                    )
             return result
         except Exception as exc:
             logger.exception("sandbox run %s failed", job.label)
@@ -264,6 +281,21 @@ class DockerExecutor:
         code = self.client.api.exec_inspect(exec_id).get("ExitCode")
         return (int(code) if code is not None else -1), buffer.decode("utf-8", errors="replace")
 
+    def _exec_head(
+        self, container: Any, argv: list[str], timeout: int, limit: int
+    ) -> tuple[int, bytes]:
+        """Like ``_exec`` but keeps the first ``limit`` bytes, for reading report files."""
+        wrapped = ["timeout", "-k", str(_KILL_GRACE_SECONDS), str(timeout), *argv]
+        exec_id = self.client.api.exec_create(
+            container.id, wrapped, user=SANDBOX_USER, workdir="/work", environment=ENVIRONMENT
+        )["Id"]
+        buffer = bytearray()
+        for chunk in self.client.api.exec_start(exec_id, stream=True):
+            if len(buffer) < limit:
+                buffer.extend(chunk[: limit - len(buffer)])
+        code = self.client.api.exec_inspect(exec_id).get("ExitCode")
+        return (int(code) if code is not None else -1), bytes(buffer)
+
     def _upload(self, container: Any, archive: bytes) -> None:
         """Stream the workspace tar into /work via ``tar -x`` (Docker refuses put_archive on a
         read-only root filesystem, even into a tmpfs)."""
@@ -294,14 +326,73 @@ class DockerExecutor:
                 f"could not copy the workspace into the sandbox (exit {info.get('ExitCode')})"
             )
 
-    def _junit(self, container: Any) -> dict[str, int] | None:
-        """Read the pytest junit report with a bounded ``head`` (files on a tmpfs mount are not
-        visible to Docker's archive API)."""
+    def _report(self, container: Any, path: str) -> Report:
+        """Read a JUnit report with a bounded ``head`` (files on a tmpfs mount are not visible
+        to Docker's archive API). One byte past the limit tells us it was cut short."""
+        argv = ["head", "-c", str(MAX_REPORT_BYTES + 1), path]
         try:
-            code, text = self._exec(container, ["head", "-c", "1000000", JUNIT_PATH], 15)
-        except Exception:  # noqa: BLE001 - no report (not pytest, crashed, ...) is fine
+            code, raw = self._exec_head(container, argv, 30, MAX_REPORT_BYTES + 1)
+        except Exception:  # noqa: BLE001 - treated as no report
+            return parse_report(None)
+        if code != 0:
+            return parse_report(None)
+        return parse_report(raw, truncated=len(raw) > MAX_REPORT_BYTES)
+
+    def _rerun_timeout(self) -> int:
+        return min(self.limits.test_timeout, MAX_RERUN_SECONDS)
+
+    def _rerun_new_failures(
+        self,
+        container: Any,
+        tests: list[dict[str, Any]] | None,
+        known_failures: list[str],
+        output: list[str],
+        check: list[str],
+    ) -> dict[str, Any] | None:
+        """Re-run, once and on their own, the failing tests that didn't fail in the baseline.
+
+        Same container, same patched files and installed dependencies, still offline.
+        """
+        if tests is None:
             return None
-        return _parse_junit(text.encode()) if code == 0 else None
+        known = set(known_failures)
+        new = [
+            t["node_id"]
+            for t in tests
+            if t["outcome"] in _BAD_OUTCOMES and t["node_id"] and t["node_id"] not in known
+        ]
+        if not new:
+            return None
+        if len(new) > MAX_RERUN_TESTS:
+            return {
+                "tests": new[:MAX_RERUN_TESTS],
+                "status": "skipped",
+                "detail": f"{len(new)} new failures; only up to {MAX_RERUN_TESTS} are re-run",
+                "results": None,
+            }
+        if not all(safe_node_id(n) for n in new):
+            return {"tests": [], "status": "skipped", "detail": "unsafe test IDs", "results": None}
+        argv = rerun_command(new, check=check)
+        if not is_allowed_rerun(argv):  # second check, as for the main command
+            return {
+                "tests": [],
+                "status": "skipped",
+                "detail": "re-run not allowed",
+                "results": None,
+            }
+        timeout = self._rerun_timeout()
+        began = time.monotonic()
+        code, text = self._exec(container, argv, timeout)
+        output.append(f"$ {' '.join(argv)}  # isolated re-run of new failures\n{text}")
+        timed_out = _timed_out(code, time.monotonic() - began, timeout)
+        report = parse_report(None) if timed_out else self._report(container, RERUN_JUNIT_PATH)
+        return {
+            "tests": new,
+            "status": report.status,
+            "exit_code": code,
+            "timed_out": timed_out,
+            "results": report.tests if report.status == ReportStatus.OK else None,
+        }
 
     @staticmethod
     def _kill(container: Any) -> None:

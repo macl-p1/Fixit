@@ -676,6 +676,8 @@ components:
           type: integer
         successful_fixes:
           type: integer
+        fixes_with_preexisting_failures:
+          type: integer
         failed_investigations:
           type: integer
         in_progress:
@@ -694,6 +696,7 @@ components:
       - by_status
       - connected_repositories
       - failed_investigations
+      - fixes_with_preexisting_failures
       - in_progress
       - pull_requests_created
       - recent_activity
@@ -792,6 +795,10 @@ components:
           - $ref: '#/components/schemas/PullRequestRef'
           readOnly: true
           nullable: true
+        fix_status:
+          type: string
+          nullable: true
+          readOnly: true
         workflow_run_id:
           type: integer
           maximum: 9223372036854775807
@@ -836,6 +843,7 @@ components:
       - branch
       - commit_sha
       - created_at
+      - fix_status
       - fixes
       - id
       - pull_request
@@ -895,10 +903,15 @@ components:
           - $ref: '#/components/schemas/PullRequestRef'
           readOnly: true
           nullable: true
+        fix_status:
+          type: string
+          nullable: true
+          readOnly: true
       required:
       - branch
       - commit_sha
       - created_at
+      - fix_status
       - id
       - pull_request
       - repository
@@ -1108,6 +1121,7 @@ components:
           $ref: '#/components/schemas/ValidationStatusEnum'
         validation_output:
           type: string
+        validation_report: {}
         exit_code:
           type: integer
           maximum: 9223372036854775807
@@ -1251,12 +1265,17 @@ components:
           type: string
           readOnly: true
           nullable: true
+        latest_fix_status:
+          type: string
+          readOnly: true
+          nullable: true
       required:
       - created_at
       - full_name
       - github_repository_id
       - id
       - investigation_count
+      - latest_fix_status
       - latest_status
       - name
       - organization
@@ -1326,6 +1345,15 @@ components:
         junit:
           readOnly: true
           nullable: true
+        report_status:
+          type: string
+          readOnly: true
+        test_results:
+          readOnly: true
+          nullable: true
+        rerun_results:
+          readOnly: true
+          nullable: true
         error:
           type: string
           readOnly: true
@@ -1366,9 +1394,12 @@ components:
       - kind
       - output_tail
       - phase
+      - report_status
+      - rerun_results
       - run_number
       - started_at
       - status
+      - test_results
       - timed_out
     SandboxRunStatusEnum:
       enum:
@@ -1435,14 +1466,18 @@ components:
       enum:
       - pending
       - passed
+      - passed_with_preexisting_failures
       - failed
+      - inconclusive
       - patch_failed
       - rejected
       type: string
       description: |-
         * `pending` - Pending
         * `passed` - Passed
+        * `passed_with_preexisting_failures` - Passed; pre-existing failures remain
         * `failed` - Tests failed
+        * `inconclusive` - Inconclusive
         * `patch_failed` - Patch did not apply
         * `rejected` - Rejected by patch rules
   securitySchemes:

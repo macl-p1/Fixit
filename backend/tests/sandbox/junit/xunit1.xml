@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="2" skipped="2" tests="9" time="0.075" timestamp="2026-12-21T11:41:42.961196+05:30" hostname="sandbox"><testcase classname="tests.sub.test_b" name="test_b" file="tests/sub/test_b.py" line="0" time="0.033" /><testcase classname="tests.test_a" name="test_pass" file="tests/test_a.py" line="2" time="0.000" /><testcase classname="tests.test_a" name="test_fail" file="tests/test_a.py" line="5" time="0.001"><failure message="assert 1 == 2">def test_fail():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+tests/test_a.py:7: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_param[1]" file="tests/test_a.py" line="8" time="0.001" /><testcase classname="tests.test_a" name="test_param[2]" file="tests/test_a.py" line="8" time="0.001"><failure message="assert 2 == 1">x = 2
+
+    @pytest.mark.parametrize("x", [1, 2])
+    def test_param(x):
+&gt;       assert x == 1
+E       assert 2 == 1
+
+tests/test_a.py:11: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_skip" file="tests/test_a.py" line="12" time="0.000"><skipped type="pytest.skip" message="no">tests/test_a.py:13: no</skipped></testcase><testcase classname="tests.test_a" name="test_xfail" file="tests/test_a.py" line="16" time="0.000"><skipped type="pytest.xfail" message="" /></testcase><testcase classname="tests.test_a.TestK" name="test_m" file="tests/test_a.py" line="21" time="0.000" /><testcase classname="tests.test_a" name="test_err" file="tests/test_a.py" line="28" time="0.000"><error message="failed on setup with &quot;RuntimeError: setup broke&quot;">@pytest.fixture
+    def boom():
+&gt;       raise RuntimeError("setup broke")
+E       RuntimeError: setup broke
+
+tests/test_a.py:27: RuntimeError</error></testcase></testsuite></testsuites>

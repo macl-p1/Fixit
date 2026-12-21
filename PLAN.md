@@ -9,7 +9,7 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 0 | Project structure | ✅ Done | Django + Celery + Compose stack, CI, pre-commit |
 | 1 | Backend foundation | ✅ Done | Auth, orgs, models, status machine, read APIs |
 | 2 | Agent | ✅ Done | Real demo failure diagnosed (confidence 0.98), patch applies |
-| 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7 |
+| 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7. Upgraded 2026-12-21: test-failure diff (per-test results, `passed_with_preexisting_failures`) |
 | 4 | GitHub integration + PRs | ✅ Done | Real check: demo retry → PR #1; pushed bug → webhook → PR #2 in ~50 s; both PRs pass GitHub CI |
 | 5 | Frontend | 🚧 In progress: UI built; E2E journey next | — |
 | 6 | Deployment (AWS) | ⬜ Not started | — |
@@ -252,6 +252,18 @@ any unhandled error → failed (reason recorded)
 - On EC2 (Phase 6), block the instance metadata endpoint from containers.
 
 </details>
+
+### Upgrade: test-failure diff (2026-12-21) ✅
+Validation used to decide on exit codes, so any repo with an unrelated failing test could never be fixed. Now it compares the baseline and patched runs test by test (SPEC §3.6):
+- [x] Per-test results from a real XML parse of pytest's JUnit report (`-o junit_family=xunit1` for exact node IDs); `report_status` names missing/malformed/incomplete/ambiguous reports, which never count as an empty suite
+- [x] `RootCause.target_tests`: the CI failing tests the diagnosis claims to fix (only ones CI reported)
+- [x] Acceptance policy A–F in `agent_service/validation_policy.py`; new `passed_with_preexisting_failures` and `inconclusive` statuses; `ProposedFix.validation_report`
+- [x] Isolated, offline re-run of new failures (≤ 10) to separate flaky tests from regressions
+- [x] Patch rules: fewer assertions in a test file, and `collect_ignore` / `--deselect` / `--ignore` / collection hooks in pytest config, are rejected
+- [x] PR body warns at the top and lists targets fixed, pre-existing failures, potentially flaky tests and CI failures not reproduced; the dashboard counts these PRs separately; the UI shows the test breakdown
+- [x] Tests: 610 backend (plus 11 real-Docker), 42 frontend
+- [x] Review fixes (2026-12-21), all with regression tests: pytest hooks/plugins/selection flags rejected in patches; tests that disappear are rejected; targets must be reproduced for every accepted status (module-level collection errors parsed); potentially flaky new failures are inconclusive (no PR); failure fingerprints catch pre-existing failures that change; honest PR/UI wording; reversible migration (tested on PostgreSQL 16); unmatched targets inconclusive; suffix matching needs one consistent offset; re-runs keep the CI config flags; partial fixes shown as such in every list; stale baselines re-run
+- [ ] Real check on GitHub with a repo that has an unrelated failing test (needs the owner's OK; uses OpenAI)
 
 ---
 
@@ -541,6 +553,12 @@ Before B: the App's installation is currently linked to the old dev organization
 | 2026-12-20 | 3 | Agent pauses (LangGraph interrupt) while a separate sandbox job runs; the result resumes it |
 | 2026-12-20 | 3 | Baseline run without the patch on attempt 1; if it passes, stop as `unable_to_fix` |
 | 2026-12-20 | 3 | One fresh container per run, size-capped tmpfs for `/work` and `/deps`, network removed before tests |
+| 2026-12-21 | 3 | Validation compares tests, not exit codes: `passed_with_preexisting_failures` when the claimed CI targets are fixed, nothing new fails and the remaining failures were already failing; `inconclusive` when the evidence isn't reliable. Never mapped to `passed` |
+| 2026-12-21 | 3 | ~~A new failure that passes on an isolated re-run doesn't block~~ Superseded after review: it makes the result `inconclusive` (flaky and order-dependent regressions can't be told apart), so no PR |
+| 2026-12-21 | 3 | `passed` needs the claimed targets reproduced in the baseline; with no targets, only when CI named no failing tests (`basis = whole_check`) |
+| 2026-12-21 | 3 | Patches may not add pytest hooks, `pytest_plugins`, or test-selection settings; a test that ran without the patch must still run with it |
+| 2026-12-21 | 3 | Migration `investigations/0003` is reversible: rolling back maps the new statuses to `failed` before narrowing the column |
+| 2026-12-21 | 3 | Dashboard `successful_fixes` now counts full passes only; partial fixes are `fixes_with_preexisting_failures` |
 | 2026-12-20 | 3 | `run_number` on ProposedFix/SandboxRun so manual retries keep history (deviation, SPEC updated) |
 | 2026-12-20 | 3 | Sandbox worker creates the `buildfix-sandbox` network itself; runner image flattened to drop inherited env |
 | 2026-12-20 | 3 | Patches are trimmed of blank context lines past the end of a file (model habit seen in the eval) |

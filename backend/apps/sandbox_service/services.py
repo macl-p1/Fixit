@@ -63,6 +63,9 @@ def _save(run: SandboxRun, result: SandboxResult) -> None:
     run.timed_out = result.timed_out
     run.output_tail = result.output
     run.junit = result.junit
+    run.report_status = result.report_status
+    run.test_results = result.test_results
+    run.rerun_results = result.rerun
     run.error = redact(result.error)
     run.duration_ms = result.duration_ms
     run.status = RunStatus.ERROR if result.phase == "setup" and result.error else RunStatus.FINISHED
@@ -96,6 +99,11 @@ def execute_pending_runs(
             check=list(run.check_command),
             install=[list(c) for c in run.install_commands],
             label=f"inv-{investigation_id}-run-{run_number}-attempt-{attempt}-{run.kind}",
+            known_failures=(
+                baseline_failures(investigation_id, run_number)
+                if run.kind == RunKind.PATCHED
+                else None
+            ),
         )
         try:
             _save(run, executor.run(job))
@@ -107,6 +115,25 @@ def execute_pending_runs(
                 "baseline passed for investigation %s; failure not reproducible", investigation_id
             )
     return done
+
+
+def baseline_failures(investigation_id: int, run_number: int) -> list[str] | None:
+    """What failed without the patch, if the baseline is good enough to compare against: it
+    finished, installed, didn't time out, exited 1 (tests ran and some failed) and has a usable
+    per-test report. Otherwise None, and nothing is re-run."""
+    baseline = (
+        SandboxRun.objects.filter(
+            investigation_id=investigation_id,
+            run_number=run_number,
+            kind=RunKind.BASELINE,
+            status=RunStatus.FINISHED,
+        )
+        .order_by("-attempt_number")  # the latest baseline (a stale one may be re-run)
+        .first()
+    )
+    if baseline is None or not baseline.install_ok or baseline.timed_out or baseline.exit_code != 1:
+        return None
+    return baseline.failing_node_ids()
 
 
 def mark_unrun_as_error(investigation_id: int, run_number: int, attempt: int, error: str) -> None:

@@ -1,3 +1,6 @@
+from typing import Any
+
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.pull_requests.serializers import PullRequestRefSerializer
@@ -10,6 +13,17 @@ from .models import AgentExecution, Investigation, ProposedFix, StatusChange
 class InvestigationListSerializer(serializers.ModelSerializer[Investigation]):
     repository = RepositoryRefSerializer(read_only=True)
     pull_request = PullRequestRefSerializer(read_only=True, allow_null=True)
+    fix_status = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_fix_status(self, obj: Investigation) -> Any:
+        """Validation status of the PR's fix, or else of the latest attempt in this run."""
+        if hasattr(obj, "fix_status"):
+            return obj.fix_status
+        from .services import with_fix_status
+
+        annotated = with_fix_status(Investigation.objects.filter(pk=obj.pk)).first()
+        return getattr(annotated, "fix_status", None)
 
     class Meta:
         model = Investigation
@@ -27,6 +41,7 @@ class InvestigationListSerializer(serializers.ModelSerializer[Investigation]):
             "created_at",
             "completed_at",
             "pull_request",
+            "fix_status",
         )
 
 
@@ -48,6 +63,7 @@ class ProposedFixSerializer(serializers.ModelSerializer[ProposedFix]):
             "files_changed",
             "validation_status",
             "validation_output",
+            "validation_report",
             "exit_code",
             "created_at",
         )

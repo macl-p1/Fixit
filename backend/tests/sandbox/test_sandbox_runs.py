@@ -178,3 +178,106 @@ def test_task_marks_runs_errored_when_docker_is_unavailable(
     run.refresh_from_db()
     assert run.status == RunStatus.ERROR and "Docker" in run.error
     assert resumed == [run.investigation_id]  # the agent decides what an error means
+
+
+RESULTS = [
+    {
+        "node_id": "tests/test_a.py::test_old",
+        "outcome": "failed",
+        "classname": "c",
+        "duration": 0.1,
+    },
+    {"node_id": "tests/test_a.py::test_ok", "outcome": "passed", "classname": "c", "duration": 0.1},
+]
+
+
+def test_per_test_results_and_rerun_are_saved(tmp_path: Path) -> None:
+    rerun = {"tests": ["tests/test_a.py::test_new"], "status": "ok", "results": []}
+    result = SandboxResult(
+        phase="test",
+        install_ok=True,
+        exit_code=1,
+        junit={"tests": 2, "failures": 1, "errors": 0, "skipped": 0},
+        report_status="ok",
+        test_results=RESULTS,
+        rerun=rerun,
+    )
+    name = write_archive(make_workspace(tmp_path), investigation_id=1, run_number=1, label="b")
+    run = queue_run(RunKind.BASELINE, name)
+    execute_pending_runs(run.investigation_id, 1, 1, RecordingExecutor({"baseline": result}))
+    run.refresh_from_db()
+    assert run.report_status == "ok" and run.test_results == RESULTS
+    assert run.rerun_results == rerun
+
+
+def test_missing_per_test_results_stay_null_not_empty(tmp_path: Path) -> None:
+    name = write_archive(make_workspace(tmp_path), investigation_id=1, run_number=1, label="b")
+    run = queue_run(RunKind.BASELINE, name)
+    no_report = SandboxResult(phase="test", install_ok=True, exit_code=1, report_status="missing")
+    execute_pending_runs(run.investigation_id, 1, 1, RecordingExecutor({"baseline": no_report}))
+    run.refresh_from_db()
+    assert run.test_results is None and run.report_status == "missing"
+
+
+def test_patched_job_knows_the_baseline_failures(tmp_path: Path) -> None:
+    ws = make_workspace(tmp_path)
+    baseline = queue_run(
+        RunKind.BASELINE, write_archive(ws, investigation_id=1, run_number=1, label="b")
+    )
+    inv = baseline.investigation
+    patched = SandboxRun.objects.create(
+        investigation=inv,
+        proposed_fix=ProposedFixFactory(investigation=inv, attempt_number=1),
+        run_number=1,
+        attempt_number=1,
+        kind=RunKind.PATCHED,
+        archive=write_archive(ws, investigation_id=1, run_number=1, label="p"),
+        check_command=["pytest", "-q"],
+        install_commands=[],
+    )
+    failing_baseline = SandboxResult(
+        phase="test", install_ok=True, exit_code=1, report_status="ok", test_results=RESULTS
+    )
+    executor = RecordingExecutor({"baseline": failing_baseline})
+    execute_pending_runs(inv.pk, 1, 1, executor)
+    jobs = {("baseline" if j.label.endswith("baseline") else "patched"): j for j in executor.jobs}
+    assert jobs["baseline"].known_failures is None
+    assert jobs["patched"].known_failures == ["tests/test_a.py::test_old"]
+    assert patched.pk
+
+
+@pytest.mark.parametrize(
+    "baseline",
+    [
+        SandboxResult(phase="test", install_ok=True, exit_code=1, report_status="missing"),
+        SandboxResult(
+            phase="test", install_ok=True, exit_code=2, report_status="ok", test_results=RESULTS
+        ),
+        SandboxResult(
+            phase="test",
+            install_ok=True,
+            exit_code=1,
+            timed_out=True,
+            report_status="ok",
+            test_results=RESULTS,
+        ),
+    ],
+)
+def test_no_rerun_without_a_usable_baseline(tmp_path: Path, baseline: SandboxResult) -> None:
+    ws = make_workspace(tmp_path)
+    run = queue_run(
+        RunKind.BASELINE, write_archive(ws, investigation_id=1, run_number=1, label="b")
+    )
+    SandboxRun.objects.create(
+        investigation=run.investigation,
+        run_number=1,
+        attempt_number=1,
+        kind=RunKind.PATCHED,
+        archive=write_archive(ws, investigation_id=1, run_number=1, label="p"),
+        check_command=["pytest", "-q"],
+        install_commands=[],
+    )
+    executor = RecordingExecutor({"baseline": baseline})
+    execute_pending_runs(run.investigation_id, 1, 1, executor)
+    patched_job = next(j for j in executor.jobs if j.label.endswith("patched"))
+    assert patched_job.known_failures is None
