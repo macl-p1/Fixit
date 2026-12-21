@@ -4,6 +4,32 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · S2 sandbox results through the job API (2026-12-21)
+
+**Built** (test-first): `POST /api/internal/sandbox/result/` with `{run_id, lease, result}`. Still off until `SANDBOX_DISPATCH=runner`; the Celery path is unchanged.
+- **Lease checks:** only the key holding the run, with its lease, before it expires, and only once. Wrong run, key or lease, a replay, or a run taken by the Celery worker → `409`; late → `410`. Neither changes the run.
+- **Strict schema** (`result_schema.py`, plain Python): the posted result is untrusted input.
+  - Exact keys at every level, exact types (a bool isn't an int), int32 ranges.
+  - Size caps matching the executor: output 20 100 chars, error 1 000, at most 20 000 tests, at most 10 re-run IDs, 8 MB body.
+  - Known phases, outcomes, report and re-run statuses, failure kinds, exception names.
+  - `test_results` present exactly when `report_status` is `ok`.
+  - Node IDs unique and of the form the JUnit parser builds (relative `.py` path, no `..`, `~`, leading `-`, control characters, or anything `redact()` would change); re-run IDs must also pass `safe_node_id`.
+  - Anything off rejects the whole result (`400`/`413`) and the run keeps its lease, so a correct result can still follow. Free text (output, error, classnames, re-run detail) is redacted again.
+- **Saving:** the same `_save` as the Celery worker; then the lease is used up and the archive deleted.
+- **Waking the agent:** once, when the attempt's runs are all done (the result that completes the attempt, or a lost-host error that does). Earlier wake-ups would only make it wait again. The S1 lease-expiry path now follows the same rule.
+- **Body parsing:** the runner views use their own capped JSON parser, because DRF's parser goes through `request.body` and Django's 2.5 MB limit. Claim and heartbeat stay capped at 4 KB.
+
+**Changed from the plan:** none in substance. The archive is deleted when the result is saved, not on commit, matching the Celery worker.
+
+**New:** `apps/sandbox_service/result_schema.py` (`parse_result`, `result_payload`), the `result/` view and route, `tests/sandbox/fake_runner.py` (a runner stand-in that claims, verifies the archive digest, heartbeats and posts through the real API).
+
+**Tests:**
+- `tests/sandbox/test_runner_results.py`, 60 tests: accepted results; re-redaction; lease conflicts, replays and late results; 37 malformed or unsafe result cases; malformed envelope and JSON; an oversized body; a 20 000-test report that fits; waking the agent exactly once.
+- The 16 validation-workflow tests now run twice, through `InlineSandbox` and through the fake runner and job API, unchanged, with the same outcomes.
+- Backend on PostgreSQL 16: 968 passed, 0 skipped. SQLite: 945 passed, 23 skipped (PostgreSQL-only). ruff, mypy, migrations check, OpenAPI schema unchanged, `git diff --check` clean.
+
+---
+
 ## Phase 6.3 · S1 sandbox job API (2026-12-21)
 
 **Built** (test-first): the app side of the pull-based dispatch from `phase-6.3-plan.md`. A sandbox runner on another host will claim runs over HTTPS instead of reading the `sandbox` Celery queue. Nothing uses it yet: the API answers 404 until `SANDBOX_DISPATCH=runner`, and the Celery path is unchanged until the S5 cut-over.

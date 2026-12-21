@@ -25,7 +25,8 @@ backend/                    Django project (uv-managed, Python 3.12)
                             management/commands/investigate_run.py
     sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
                             install.py, tasks.py, SandboxRun model; Phase 6.3 job API: leases.py,
-                            runner_auth.py, runner_views.py (/api/internal/sandbox/, runner key only)
+                            runner_auth.py, runner_views.py (/api/internal/sandbox/, runner key only),
+                            result_schema.py (posted results are untrusted: strict checks)
   tests/                    pytest suite + factories.py
 sandbox-images/             runner image(s) for the sandbox (python3.12/) and the PyPI-only egress
                             proxy (egress-proxy/) that is the sandbox network's only way out

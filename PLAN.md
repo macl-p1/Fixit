@@ -661,7 +661,8 @@ Each task lists its **objective**, **steps**, **acceptance criteria**, **securit
 - **Progress** (detailed plan: `phase-6.3-plan.md`, which replaces steps 2–3 above with a pull-based job API):
   - [x] S0 gVisor spike, and fixes F1–F3 (2026-12-21)
   - [x] S1 job API: runner keys, claim/heartbeat, leases, SKIP LOCKED, baseline-first ordering, app-side `known_failures` (2026-12-21)
-  - [ ] S2 result validation + resume · [ ] S3 storage hand-off · [ ] S4 sandbox-runner · [ ] S5 dev cut-over · [ ] S7–S9 host, AWS, real-host tests
+  - [x] S2 result validation + resume: strict schema, lease checks, re-redaction, resume once per attempt (2026-12-21)
+  - [ ] S3 storage hand-off · [ ] S4 sandbox-runner · [ ] S5 dev cut-over · [ ] S7–S9 host, AWS, real-host tests
 
 #### 6.4 GitHub App and webhook security
 - **Objective:** A production GitHub App with least privilege, webhooks that can't be forged, replayed or used to flood us, and installations limited to accounts we allow.

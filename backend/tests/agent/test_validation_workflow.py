@@ -24,6 +24,7 @@ from tests.agent.fakes import FakeGitHub
 from tests.agent.helpers import SHOP_REPO, make_tarball
 from tests.agent.test_workflow import ANALYSIS, CONTEXT_STEP, GOOD, LOG, ROOT, STALE
 from tests.factories import GitHubInstallationFactory, InvestigationFactory, RepositoryFactory
+from tests.sandbox.fake_runner import ApiRunnerSandbox
 
 pytestmark = pytest.mark.django_db
 
@@ -95,6 +96,16 @@ class DeferredSandbox:
 
     def submit(self, investigation_id: int, run_number: int, attempt: int) -> None:
         self.submitted.append((investigation_id, run_number, attempt))
+
+
+@pytest.fixture(autouse=True, params=["inline", "job-api"])
+def sandbox_path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Every test runs twice: with InlineSandbox (the services called directly, as the Celery
+    worker does) and with a fake sandbox-runner going through the internal job API (Phase 6.3).
+    The tests themselves are unchanged; both paths must give the same outcomes."""
+    if request.param == "job-api":
+        monkeypatch.setitem(globals(), "InlineSandbox", ApiRunnerSandbox)
+    return str(request.param)
 
 
 @pytest.fixture

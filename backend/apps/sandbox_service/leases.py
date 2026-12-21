@@ -74,9 +74,7 @@ def release_expired_leases(now: datetime | None = None) -> int:
                 run.status = RunStatus.ERROR
                 run.error = HOST_LOST
                 run.finished_at = now
-                archive, inv_id = run.archive, run.investigation_id
-                transaction.on_commit(partial(delete_archive, archive))
-                transaction.on_commit(partial(resume_agent, inv_id))
+                transaction.on_commit(partial(delete_archive, run.archive))
             run.save(
                 update_fields=[
                     "status",
@@ -89,8 +87,23 @@ def release_expired_leases(now: datetime | None = None) -> int:
                     "lease_expires_at",
                 ]
             )
+            if run.status == RunStatus.ERROR:
+                _resume_when_attempt_done(run)
             released += 1
     return released
+
+
+def _resume_when_attempt_done(run: SandboxRun) -> None:
+    """Wake the agent once the attempt's runs are all done (as the Celery task does after its
+    batch). Earlier would only make it wait again."""
+    pending = SandboxRun.objects.filter(
+        investigation_id=run.investigation_id,
+        run_number=run.run_number,
+        attempt_number=run.attempt_number,
+        status__in=(RunStatus.QUEUED, RunStatus.RUNNING),
+    ).exists()
+    if not pending:
+        transaction.on_commit(partial(resume_agent, run.investigation_id))
 
 
 def _digest(name: str) -> tuple[str, int]:
@@ -140,8 +153,7 @@ def claim_next(key: SandboxRunnerKey, now: datetime | None = None) -> dict[str, 
                 _save(
                     run, SandboxResult(phase="setup", error=f"workspace archive unavailable: {exc}")
                 )
-                inv_id = run.investigation_id
-                transaction.on_commit(partial(resume_agent, inv_id))
+                _resume_when_attempt_done(run)
                 continue
             lease = secrets.token_urlsafe(32)
             run.status = RunStatus.RUNNING
@@ -189,18 +201,47 @@ def heartbeat(
     """Extend a lease. Never past the run's overall deadline."""
     now = now or timezone.now()
     with transaction.atomic():
-        run = (
-            SandboxRun.objects.select_for_update()
-            .filter(pk=run_id, leased_by=key, status=RunStatus.RUNNING)
-            .exclude(lease_hash="")
-            .first()
-        )
-        if run is None or not hmac.compare_digest(_hash(lease), run.lease_hash):
-            raise LeaseConflict
+        run = _held_lease(key, run_id, lease, now)
         deadline = (run.started_at or now) + timedelta(seconds=run_deadline_seconds())
-        if run.lease_expires_at is None or run.lease_expires_at <= now or deadline <= now:
+        if deadline <= now:
             raise LeaseExpired
         renewed = now + timedelta(seconds=settings.SANDBOX_LEASE_SECONDS)
         run.lease_expires_at = min(renewed, deadline)
         run.save(update_fields=["lease_expires_at"])
         return run.lease_expires_at
+
+
+def _held_lease(key: SandboxRunnerKey, run_id: int, lease: str, now: datetime) -> SandboxRun:
+    """The run, locked, if ``key`` holds it with this lease and the lease is still valid."""
+    run = (
+        SandboxRun.objects.select_for_update()
+        .filter(pk=run_id, leased_by=key, status=RunStatus.RUNNING)
+        .exclude(lease_hash="")
+        .first()
+    )
+    if run is None or not hmac.compare_digest(_hash(lease), run.lease_hash):
+        raise LeaseConflict
+    if run.lease_expires_at is None or run.lease_expires_at <= now:
+        raise LeaseExpired
+    return run
+
+
+def accept_result(
+    key: SandboxRunnerKey,
+    run_id: int,
+    lease: str,
+    result: SandboxResult,
+    now: datetime | None = None,
+) -> SandboxRun:
+    """Save a (validated, redacted) result for a leased run, once. The lease is used up, the
+    archive deleted, and the agent woken when the attempt is done."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        run = _held_lease(key, run_id, lease, now)
+        _save(run, result)  # same fields and rules as the Celery worker
+        run.lease_hash = ""
+        run.lease_expires_at = None
+        run.save(update_fields=["lease_hash", "lease_expires_at"])
+        delete_archive(run.archive)  # as the Celery worker does: the result no longer needs it
+        _resume_when_attempt_done(run)
+    return run
