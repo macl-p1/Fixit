@@ -31,6 +31,7 @@ export type ValidationReport = {
   ci_not_reproduced?: { test: string; reason: string }[];
   changed_failures?: { test: string; before: string; after: string }[];
   disappeared?: string[];
+  skipped_in_targets?: string[];
   inconclusive_reason?: string;
 };
 
@@ -62,6 +63,7 @@ export function readReport(value: unknown): Required<Omit<ValidationReport, "pol
   return {
     changed_failures: changed,
     disappeared: strings(r.disappeared),
+    skipped_in_targets: strings(r.skipped_in_targets),
     targets_fixed: strings(r.targets_fixed),
     preexisting_failures: strings(r.preexisting_failures),
     new_failures: strings(r.new_failures),

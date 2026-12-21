@@ -126,6 +126,21 @@ describe("TestDiff", () => {
     expect(screen.queryByText(/leaves them alone/)).toBeNull();
   });
 
+  it("lists tests the project skips itself in a fixed module", () => {
+    render(
+      <TestDiff
+        status="passed"
+        report={{
+          policy_version: 2,
+          targets_fixed: ["tests/test_release.py"],
+          skipped_in_targets: ["tests/test_release.py::T::test_backend"],
+        }}
+      />,
+    );
+    expect(screen.getByText("Skipped by the project itself (1)")).toBeInTheDocument();
+    expect(screen.getByText("tests/test_release.py::T::test_backend")).toBeInTheDocument();
+  });
+
   it("shows changed and disappeared tests", () => {
     render(
       <TestDiff

@@ -179,8 +179,14 @@ def _usable_report(run: SandboxRun) -> str | None:
     return None
 
 
+# Files whose change could make a test skip without touching the test itself.
+PYTEST_SETTINGS = frozenset({"pytest.ini", "tox.ini", "setup.cfg"})
+
+
 def _module_state(after: dict[str, str], module: str) -> str:
-    """A module target is fixed only when it collects and its tests run and pass."""
+    """A module target is fixed when it collects and its tests run: all pass ("passed"), or
+    some pass and the rest skip ("passed_with_skips", accepted only if the patch can't have
+    caused the skips: see ``_could_cause_skips``)."""
     if after.get(module) in BAD:
         return "still failing to collect"
     under = [o for node, o in after.items() if node.startswith(module + "::")]
@@ -188,8 +194,19 @@ def _module_state(after: dict[str, str], module: str) -> str:
         return "absent"
     if any(o in BAD for o in under):
         return "failing"
-    # Strict: the module never ran before, so a skipped test can't be told from a disabled one.
-    return "passed" if all(o == "passed" for o in under) else "skipped"
+    if all(o == "passed" for o in under):
+        return "passed"
+    return "passed_with_skips" if "passed" in under else "skipped"
+
+
+def _could_cause_skips(changed_files: list[str], module: str) -> str | None:
+    """A changed file that could make tests in ``module`` skip: the module itself, a conftest.py
+    above it, fixtures above it, or pytest settings. (Added skip markers, pytest hooks and
+    test-selection settings are already refused by the patch rules.)"""
+    for path in changed_files:
+        if path in PYTEST_SETTINGS or _protected(path, {module}):
+            return path
+    return None
 
 
 def _disappeared(baseline: SandboxRun, after: dict[str, str]) -> list[str]:
@@ -329,7 +346,19 @@ def evaluate(
             )
         if "::" not in b_id:  # a module that failed to collect in CI and in the baseline
             state = _module_state(after, b_id)
-            if state != "passed":
+            if state == "passed_with_skips":
+                culprit = _could_cause_skips(changed_files, b_id)
+                if culprit:
+                    return verdict(
+                        ValidationStatus.FAILED,
+                        f"target module {target} has skipped tests with the patch, and the "
+                        f"patch changes {culprit}, which could cause them",
+                    )
+                skipped_here = sorted(
+                    n for n, o in after.items() if n.startswith(b_id + "::") and o == "skipped"
+                )
+                report.setdefault("skipped_in_targets", []).extend(skipped_here)
+            elif state != "passed":
                 return verdict(
                     ValidationStatus.FAILED, f"target module {target} is {state} with the patch"
                 )

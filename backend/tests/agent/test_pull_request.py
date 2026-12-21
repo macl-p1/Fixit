@@ -227,6 +227,24 @@ def test_workflow_file_patch_refused_names_the_workflows_permission(
     assert ".github/workflows/" in str(excinfo.value)
 
 
+def test_pr_body_names_tests_skipped_in_a_fixed_module(investigation: Investigation) -> None:
+    fix = ProposedFixFactory(
+        investigation=investigation,
+        validation_status=ValidationStatus.PASSED,
+        validation_report={
+            "policy_version": 2,
+            "basis": "targets",
+            "targets_fixed": ["tests/test_release.py"],
+            "skipped_in_targets": ["tests/test_release.py::T::test_backend"],
+            "baseline": {"tests": 2, "errors": 2},
+            "patched": {"tests": 141, "skipped": 1},
+        },
+    )
+    body = build_body(investigation, fix, baseline=None, patched=None)
+    assert "Skipped by the project itself" in body
+    assert "tests/test_release.py::T::test_backend" in body
+
+
 # -- helpers -------------------------------------------------------------------------------------
 
 

@@ -116,6 +116,11 @@ export function TestDiff({ status, report }: { status: string; report: unknown }
         names={r.preexisting_failures}
         note="The PR does not modify the remaining failing tests or their associated fixtures. Changes to shared production code may still affect them."
       />
+      <TestList
+        title="Skipped by the project itself"
+        names={r.skipped_in_targets}
+        note="In a test module that couldn't be imported before the fix. They skip by the project's own conditions; the fix doesn't touch these tests, their conftest, fixtures or pytest settings."
+      />
       <TestList title="New failures" names={r.new_failures} />
       <TestList
         title="Failures that changed"

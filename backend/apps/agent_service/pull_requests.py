@@ -145,6 +145,17 @@ def validation_sections(fix: ProposedFix) -> list[str]:
         _test_list("Target failures fixed", fixed, "Failed without the fix and pass with it:"),
         _test_list("Pre-existing failures remaining", remaining, REMAINING_NOTE),
     ]
+    skipped = list(report.get("skipped_in_targets", []))
+    if skipped:
+        parts.append(
+            _test_list(
+                "Skipped by the project itself",
+                skipped,
+                "In a test module that couldn't be imported before the fix. They skip by the "
+                "project's own conditions (the fix doesn't touch these tests, their conftest, "
+                "fixtures or pytest settings):",
+            )
+        )
     if not_reproduced:
         lines = [
             f"- {_code(str(item.get('test', '')))}: {_safe(str(item.get('reason', '')))}"

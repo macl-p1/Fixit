@@ -497,7 +497,7 @@ def test_no_targets_needs_a_reproducible_baseline_failure(baseline: SandboxRun) 
     ("after", "state"),
     [
         (patched(t("tests/test_cart.py", "error", collection_error=True), exit_code=2), None),
-        (patched(t(T, "skipped"), t(P, "passed")), "skipped"),
+        (patched(t(T, "failed"), t(P, "passed")), "failing"),
         (patched(t(U, "passed")), "absent"),  # nothing from the module ran
     ],
 )
@@ -512,6 +512,70 @@ def test_module_target_must_collect_and_pass(after: SandboxRun, state: str | Non
     assert not verdict.accepted
     if state:
         assert state in verdict.problem
+
+
+MODULE = "tests/test_cart.py"
+
+
+def _module_verdict(after: SandboxRun, changed: list[str] | None = None) -> Any:
+    return decide(
+        base(t(MODULE, "error", collection_error=True), exit_code=2),
+        after,
+        ci=[MODULE],
+        claimed=[MODULE],
+        changed=changed,
+    )
+
+
+def test_module_target_with_the_projects_own_skips_is_passed() -> None:
+    """The python-slugify case: the module failed to import; with the patch it collects, its
+    tests pass and one skips itself (an optional backend isn't installed). The patch didn't
+    touch the test file, its conftest or fixtures, so the skip is the project's own."""
+    verdict = _module_verdict(patched(t(T, "passed"), t(P, "skipped")))
+    assert verdict.status == V.PASSED and verdict.report["basis"] == "targets"
+    assert verdict.report["targets_fixed"] == [MODULE]
+    assert verdict.report["skipped_in_targets"] == [P]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["src/shop/cart.py", "tests/test_cart.py"],  # the target module itself
+        ["src/shop/cart.py", "tests/conftest.py"],  # a conftest above it
+        ["src/shop/cart.py", "conftest.py"],  # the root conftest
+        ["src/shop/cart.py", "tests/fixtures/data.json"],  # fixtures above it
+        ["src/shop/cart.py", "pytest.ini"],  # pytest settings
+        ["src/shop/cart.py", "tox.ini"],
+        ["src/shop/cart.py", "setup.cfg"],
+    ],
+)
+def test_skips_in_a_module_target_are_refused_when_the_patch_could_cause_them(
+    changed: list[str],
+) -> None:
+    verdict = _module_verdict(patched(t(T, "passed"), t(P, "skipped")), changed=changed)
+    assert verdict.status == V.FAILED
+    assert "skipped" in verdict.problem
+
+
+def test_skips_in_one_module_target_dont_excuse_a_patch_touching_another_targets_tests() -> None:
+    other = "tests/test_other.py"
+    verdict = decide(
+        base(
+            t(MODULE, "error", collection_error=True),
+            t(other, "error", collection_error=True),
+            exit_code=2,
+        ),
+        patched(t(T, "passed"), t(P, "skipped"), t(U, "passed")),
+        ci=[MODULE, other],
+        claimed=[MODULE, other],
+        changed=["src/shop/cart.py", "tests/test_cart.py"],
+    )
+    assert verdict.status == V.FAILED
+
+
+def test_module_target_with_only_skips_is_still_refused() -> None:
+    verdict = _module_verdict(patched(t(T, "skipped"), t(P, "skipped")))
+    assert verdict.status == V.FAILED and "skipped" in verdict.problem
 
 
 def test_module_tests_that_skip_are_not_a_fix() -> None:

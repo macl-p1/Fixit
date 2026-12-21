@@ -939,3 +939,15 @@ What was built:
 Tests: 53 parser/filter tests, 4 executor tests, 7 runner claim tests, 1 runner forwarding test, 2 end-to-end validation tests (each run inline and through the job API), and 2 real-Docker tests: env visible to the test, `PATH`/`HOME`/proxy/`LD_PRELOAD` unchanged, unsafe env never reaches Docker. Backend 1431 passed, 25 skipped on PostgreSQL 16; 1427 passed, 29 skipped on SQLite. Docker 21/21 under runc and under runsc. ruff, mypy, migration check clean; OpenAPI unchanged.
 
 Limits: step-level env, `$GITHUB_ENV`, matrices and multi-job workflows' job env are not replicated. A PR that edits a workflow file still needs the App's Workflows permission.
+
+## Policy change: project-owned skips in a fixed test module (2026-12-22)
+
+Found by the field test (batch A, run 2, `python-slugify`). A rename broke `from slugify import smart_truncate`, so two test modules failed to import. BuildFix's diagnosis and patch were right (re-export the old name), and with the patch 140 tests passed and 1 skipped. That test calls `self.skipTest()` itself when optional backends aren't installed. The old rule required every test in a previously broken module to pass, so all 3 attempts were rejected and the run ended `unable_to_fix`: a false negative.
+
+New rule (`validation_policy._module_state` / `_could_cause_skips`):
+- A module target may end "passed with skips" when at least one of its tests passes and none fail.
+- This is accepted only if the patch doesn't change that test file, a `conftest.py` above it, a `fixtures/` folder above it, or `pytest.ini` / `tox.ini` / `setup.cfg`. The patch rules already refuse added skip markers, pytest hooks and test-selection settings.
+- A module whose tests all skip is still refused.
+- The skipped tests are recorded in the report as `skipped_in_targets` and listed in the PR ("Skipped by the project itself") and on the dashboard.
+
+Tests: 10 new policy tests (accepted case, 7 guardrail cases, cross-target case, all-skipped case), 1 PR-body test, 1 frontend test. One existing case that expected rejection of "pass + skip" now uses "pass + fail". Backend 1442 passed, 25 skipped on PostgreSQL 16 and 1438 passed on SQLite; frontend 62 passed; ruff, mypy, ESLint and tsc clean. SPEC §3.6 updated.
