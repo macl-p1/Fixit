@@ -19,6 +19,7 @@ const csp = [
 ].join("; ");
 
 const config: NextConfig = {
+  output: "standalone"
   // Django's URLs end in "/": keep them as they are instead of redirecting.
   skipTrailingSlashRedirect: true,
   poweredByHeader: false,
