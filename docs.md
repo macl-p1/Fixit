@@ -4,6 +4,50 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · acceptance-audit fixes: H1, M1, M2, L1, L2 (2026-12-21)
+
+**Built** (test-first, on the committed architecture; nothing restored, agent and diff policy untouched):
+
+**H1: the firewall comes first on the sandbox host.**
+- Both services in `docker-compose.sandbox.yml` now use `restart: "no"`, so Docker no longer starts them by itself at boot, before or without the firewall. systemd (`Restart=always`, `Requires=` the firewall unit) owns restarts.
+- `buildfix-sandbox-runner-up` refuses to start unless `iptables -C DOCKER-USER -j BUILDFIX-FWD` succeeds. It checks this before reading SSM, pulling images or starting anything.
+- The host containment suite also asserts restart policy `no` on the live containers.
+
+**M1: archive credentials.**
+- `prod.py` refuses to start unless `SANDBOX_ARCHIVE_STORAGE=s3`, `SANDBOX_ARCHIVE_BUCKET` and `SANDBOX_ARCHIVE_KMS_KEY_ID` are set.
+- New `apps.core.log_filters.RedactQueryTokens`, on the dev server's `django.server` logger and on the console handler, rewrites `t=<value>` to `t=<redacted>`. It never drops a line.
+- The archive view's docstring claimed the query string was never logged; it now says what is actually true. Authorization, integrity checks and expiry are unchanged.
+- Seen live: the dev api log shows `GET /api/internal/sandbox/archive/?t=<redacted>`.
+
+**M2: stopping a runner mid-job.**
+- New `POST /api/internal/sandbox/release/` (runner key plus lease; outside the public OpenAPI schema):
+  - It uses the same ownership, lease and expiry check as heartbeats and results, so another key, a wrong lease, an expired lease (410) or a finished run (409) can't release anything.
+  - The run goes back to the queue with its claim count restored and its archive kept. The released lease is then dead for heartbeats, results and a second release.
+  - Lost hosts still count: two real expiries after a release still end the run as `sandbox host lost`.
+- On SIGTERM the runner stops claiming, kills its job containers at once, releases their leases, and posts nothing for them. A claim that arrives while it's stopping is handed back unrun.
+- The dev runner got `stop_grace_period: 30s`; the host already had 60 s.
+- Real-process failure-injection tests (`-m docker`, under runc and runsc) run a real `python -m sandbox_runner` against the live test server:
+  - **SIGTERM:** it exits within 15 s, the job container is gone, and the run is queued with 0 claims. A second real runner then completes it.
+  - **SIGKILL:** the orphan container is still running afterwards. After lease expiry the run is queued with the loss counted, and a new runner's startup sweep removes the orphan and completes the run.
+  - Mutation check: without the shutdown call, the SIGTERM test fails (the runner waited 18.5 s for the job).
+- Live on the dev stack: `docker compose stop sandbox-runner` mid-job took under a second, left no container, and handed the run back (0 claims, archive kept). The restarted runner then finished it.
+
+**L1: production runners require gVisor.** Outside dev http mode, the runner refuses to start unless both `SANDBOX_RUNTIME` and `SANDBOX_REQUIRED_RUNTIME` are `runsc`. Dev http mode keeps the runc default, and `make up-gvisor` still works.
+
+**L2: revoking a key releases its leases.**
+- `runner_key revoke` (now `leases.revoke_key`) locks the key row as claims do, revokes the key, and hands every lease it holds back to the queue without spending a claim. Other keys' leases are untouched.
+- The revoked key gets 401 on claim, heartbeat, release and result.
+- A 401/403 is now its own `KeyRejected` error on the runner side. A heartbeat that gets one stops the job's containers and posts nothing.
+
+**Tests:**
+- New tests per finding: H1 4, M1 18, L1 11, L2/M2 27, plus the 2 real-process kill tests and the grace-period test.
+- PostgreSQL 16: 1298 passed, 25 skipped (host-only). SQLite: 1294 passed, 29 skipped.
+- `make test-docker`: 19/19. `make test-docker-runsc`: 19/19.
+- Runner, workflow and result tests: 283 passed (3 skipped: PostgreSQL-only).
+- ruff, mypy, `make lint-sh`, migrations (none), the OpenAPI diff (unchanged) and `git diff --check` are all clean.
+
+---
+
 ## Phase 6.3 · sandbox-runner healthcheck, dev limits, dev gVisor option (2026-12-21)
 
 **Built** (test-first, on top of the committed S5/S7 design, which is unchanged). There is no Celery sandbox worker, no `sandbox` queue and no dispatch switch.

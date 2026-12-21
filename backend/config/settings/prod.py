@@ -30,6 +30,14 @@ def _check_production_settings() -> None:
         problems.append("GITHUB_ALLOWED_ACCOUNTS may not be '*' in production")
     if SANDBOX_REQUIRED_RUNTIME != "runsc":
         problems.append("SANDBOX_REQUIRED_RUNTIME must be runsc (gVisor) in production")
+    # M1: workspace archives reach the sandbox host only through S3 (version-pinned presigned
+    # URLs, SSE-KMS), never through the app's own signed URLs.
+    if SANDBOX_ARCHIVE_STORAGE != "s3":
+        problems.append("SANDBOX_ARCHIVE_STORAGE must be s3 in production")
+    if not SANDBOX_ARCHIVE_BUCKET:
+        problems.append("SANDBOX_ARCHIVE_BUCKET is required in production")
+    if not SANDBOX_ARCHIVE_KMS_KEY_ID:
+        problems.append("SANDBOX_ARCHIVE_KMS_KEY_ID is required in production (SSE-KMS)")
     if TRUSTED_PROXY_COUNT and not TRUSTED_PROXY_NETWORKS:
         problems.append("TRUSTED_PROXY_COUNT needs TRUSTED_PROXY_NETWORKS")
     if problems:

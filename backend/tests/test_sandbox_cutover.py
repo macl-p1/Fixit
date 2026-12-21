@@ -194,7 +194,10 @@ def test_runner_has_a_meaningful_healthcheck(compose_file: Path) -> None:
     assert _seconds(check["timeout"]) <= 30
     assert int(check["retries"]) >= 2
     assert _seconds(check["start_period"]) >= 30  # preflight + startup sweep
-    assert runner["restart"] == "unless-stopped"
+
+
+def test_dev_runner_restarts_with_docker() -> None:
+    assert services()["sandbox-runner"]["restart"] == "unless-stopped"
 
 
 def test_dev_runner_has_memory_and_pid_limits() -> None:
@@ -269,3 +272,11 @@ def test_up_gvisor_refuses_and_starts_nothing_without_runsc(tmp_path: Path) -> N
     assert "no runsc runtime registered" in proc.stderr
     calls = log.read_text().splitlines()
     assert calls and all(c.startswith("info") for c in calls)  # no compose, nothing started
+
+
+@pytest.mark.parametrize("compose_file", [COMPOSE, SANDBOX_COMPOSE])
+def test_runner_gets_time_to_stop_its_jobs_and_release_them(compose_file: Path) -> None:
+    """M2: on SIGTERM the runner kills its job containers and releases its leases (seconds);
+    the grace period leaves room for that before Docker's SIGKILL."""
+    runner = yaml.safe_load(compose_file.read_text())["services"]["sandbox-runner"]
+    assert _seconds(runner["stop_grace_period"]) >= 30

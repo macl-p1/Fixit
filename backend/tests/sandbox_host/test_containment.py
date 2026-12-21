@@ -291,6 +291,14 @@ def test_only_the_runner_mounts_the_docker_socket(client: Any, runner: Any) -> N
     assert runner.attrs["HostConfig"].get("Privileged") is False
 
 
+def test_docker_never_restarts_the_runner_or_proxy_itself(client: Any) -> None:
+    """systemd owns restarts, after the firewall (H1); Docker's own policy would bypass it."""
+    for c in client.containers.list(all=True):
+        service = (c.labels or {}).get("com.docker.compose.service")
+        if service in ("sandbox-runner", "sandbox-proxy"):
+            assert c.attrs["HostConfig"]["RestartPolicy"]["Name"] == "no", c.name
+
+
 # --- containment from a sandbox container (runsc, slice, internal network) ---------------------
 
 

@@ -2,13 +2,12 @@
 
 manage.py runner_key create <name>    prints the key once; store it in SSM, not in a file
 manage.py runner_key list             key IDs, names, last use; never secrets
-manage.py runner_key revoke <key_id>  stops it working at once
+manage.py runner_key revoke <key_id>  stops it working at once and re-queues the runs it holds
 """
 
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.utils import timezone
 
 from apps.sandbox_service.models import SandboxRunnerKey
 from apps.sandbox_service.runner_auth import create_runner_key
@@ -40,9 +39,14 @@ class Command(BaseCommand):
                 used = f"{key.last_used_at:%Y-%m-%d %H:%M}" if key.last_used_at else "never"
                 self.stdout.write(f"{key.key_id}  {key.name}  {state}  last used {used}")
         else:
-            updated = SandboxRunnerKey.objects.filter(
-                key_id=options["key_id"], revoked_at__isnull=True
-            ).update(revoked_at=timezone.now())
-            if not updated:
-                raise CommandError("no active key with that ID")
-            self.stdout.write(f"Revoked {options['key_id']}.")
+            from apps.sandbox_service.leases import revoke_key
+
+            try:
+                released = revoke_key(options["key_id"])
+            except SandboxRunnerKey.DoesNotExist:
+                raise CommandError("no active key with that ID") from None
+            plural = "" if released == 1 else "s"
+            self.stdout.write(
+                f"Revoked {options['key_id']}; {released} lease{plural} released "
+                "(those runs are queued again)."
+            )

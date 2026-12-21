@@ -18,7 +18,7 @@ import pytest
 from apps.sandbox_service.archive_download import DownloadError
 from apps.sandbox_service.executor import SandboxJob, SandboxResult
 from apps.sandbox_service.result_schema import result_payload
-from sandbox_runner.api import ApiError, Claim, LeaseLost
+from sandbox_runner.api import ApiError, Claim, KeyRejected, LeaseLost
 from sandbox_runner.config import RunnerConfig
 from sandbox_runner.runner import Runner
 
@@ -74,6 +74,8 @@ class FakeApi:
         self.posted: list[tuple[int, dict[str, Any]]] = []
         self.heartbeat_error: Exception | None = None
         self.post_errors: list[Exception] = []
+        self.released: list[int] = []
+        self.release_error: Exception | None = None
         self.lock = threading.Lock()
 
     def claim(self) -> Claim | None:
@@ -90,6 +92,11 @@ class FakeApi:
         self.beats.append(c.run_id)
         if self.heartbeat_error:
             raise self.heartbeat_error
+
+    def release(self, c: Claim) -> None:
+        self.released.append(c.run_id)
+        if self.release_error:
+            raise self.release_error
 
     def post_result(self, c: Claim, payload: dict[str, Any]) -> str:
         if self.post_errors:
@@ -393,3 +400,97 @@ def test_secrets_never_logged(caplog: pytest.LogCaptureFixture) -> None:
     text = caplog.text
     assert LEASE not in text and "SECRETTOKEN" not in text and KEY not in text
     assert "run 1" in text
+
+
+# --- M2: SIGTERM stops this runner's jobs at once and hands their runs back --------------------
+
+
+def test_shutdown_kills_the_running_job_and_releases_its_lease() -> None:
+    api = FakeApi()
+    executor = FakeExecutor()
+    executor.release = threading.Event()  # the job blocks until "its container is killed"
+    runner, docker = make(api, executor)
+    outcome: list[str] = []
+    job = threading.Thread(target=lambda: outcome.append(runner.process(claim(1))))
+    job.start()
+    for _ in range(100):
+        if executor.active:
+            break
+        time.sleep(0.01)
+    assert runner.shutdown() == 1
+    executor.release.set()
+    job.join(5)
+    assert outcome == ["released"]
+    assert api.released == [1]
+    assert api.posted == []  # never a result for a released run
+    assert {"label": "buildfix.job=inv-1-run-1-attempt-1-baseline"} in docker.filters
+    assert "kill c1" in docker.log
+
+
+def test_shutdown_with_nothing_running() -> None:
+    api = FakeApi()
+    runner, docker = make(api)
+    assert runner.shutdown() == 0
+    assert api.released == [] and docker.log == []
+
+
+@pytest.mark.parametrize("error", [LeaseLost("gone"), ApiError("down", transient=True)])
+def test_a_failed_release_is_logged_not_raised(error: Exception) -> None:
+    api = FakeApi()
+    api.release_error = error
+    executor = FakeExecutor()
+    executor.release = threading.Event()
+    runner, _ = make(api, executor)
+    job = threading.Thread(target=runner.process, args=(claim(1),))
+    job.start()
+    for _ in range(100):
+        if executor.active:
+            break
+        time.sleep(0.01)
+    assert runner.shutdown() == 1
+    executor.release.set()
+    job.join(5)
+    assert api.posted == []  # lease expiry re-queues it if the release didn't arrive
+
+
+def test_a_claim_that_arrives_while_stopping_is_handed_back_unrun() -> None:
+    api = FakeApi()
+    executor = FakeExecutor()
+    runner, _ = make(api, executor)
+    runner.shutdown()
+    assert runner.process(claim(1)) == "released"
+    assert executor.jobs == [] and api.released == [1] and api.posted == []
+
+
+def test_stop_then_shutdown_ends_the_loop_quickly() -> None:
+    api = FakeApi([claim(1)])
+    executor = FakeExecutor()
+    executor.release = threading.Event()
+    runner, _ = make(api, executor)
+    stop = threading.Event()
+    loop = threading.Thread(target=runner.run, args=(stop,))
+    loop.start()
+    for _ in range(200):
+        if executor.active:
+            break
+        time.sleep(0.01)
+    started = time.monotonic()
+    stop.set()
+    runner.shutdown()
+    executor.release.set()
+    loop.join(5)
+    assert not loop.is_alive() and time.monotonic() - started < 2
+    assert api.released == [1] and api.posted == []
+
+
+# --- L2: a revoked key stops the job it was running ----------------------------------------------
+
+
+def test_a_rejected_key_during_a_heartbeat_stops_the_job() -> None:
+    api = FakeApi()
+    api.heartbeat_error = KeyRejected("heartbeat: runner key rejected (401)", transient=False)
+    executor = FakeExecutor(delay=0.2)
+    runner, docker = make(api, executor)
+    assert runner.process(claim(1)) == "lease-lost"
+    assert api.posted == []
+    assert "kill c1" in docker.log

@@ -199,6 +199,8 @@ def test_the_runner_works_without_a_health_file(tmp_path: Path) -> None:
 BASE_ENV = {
     "BUILDFIX_API_URL": "https://api.example.test",
     "BUILDFIX_RUNNER_KEY": KEY,
+    "SANDBOX_RUNTIME": "runsc",
+    "SANDBOX_REQUIRED_RUNTIME": "runsc",
 }
 
 

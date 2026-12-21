@@ -163,6 +163,15 @@ def load_config(environ: Mapping[str, str]) -> RunnerConfig:
         raise ConfigError("BUILDFIX_API_URL is required")
     api_url = _origin(raw_api, "API URL", allow_http, path_ok=False)
     key = _read_key(environ)
+    if not allow_http:
+        # L1: outside dev http mode this is a production runner, and production runs sandbox
+        # containers only under gVisor. The executor then refuses runs unless runsc is
+        # registered with Docker; this refuses to start with anything else configured.
+        for name in ("SANDBOX_RUNTIME", "SANDBOX_REQUIRED_RUNTIME"):
+            if environ.get(name) != "runsc":
+                raise ConfigError(
+                    f"{name} must be runsc outside dev http mode (BUILDFIX_RUNNER_ALLOW_HTTP=1)"
+                )
     raw_origins = environ.get("BUILDFIX_ARCHIVE_ORIGINS", "")
     origins = tuple(
         _origin(o, "archive origin", allow_http, path_ok=False)

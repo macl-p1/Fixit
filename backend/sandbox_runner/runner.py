@@ -8,7 +8,9 @@ are stopped and nothing is posted: the app has already re-queued or failed the r
 
 Between jobs: claim only while fewer than ``concurrency`` jobs are running, wait
 ``poll_seconds`` when there is nothing to do, back off exponentially (to
-``max_backoff_seconds``) on errors, and on stop finish the running jobs before returning.
+``max_backoff_seconds``) on errors. On SIGTERM (``shutdown``), kill this runner's job
+containers at once and hand their runs back to the queue through ``release`` (no claim spent);
+nothing is posted for them. A key the server rejects (revoked) stops the job it was running.
 
 Only run IDs and labels are logged: never the runner key, a lease or an archive URL.
 """
@@ -25,7 +27,7 @@ from apps.sandbox_service.archive_download import DownloadError, download_archiv
 from apps.sandbox_service.executor import SandboxJob, SandboxResult
 from apps.sandbox_service.result_schema import result_payload
 
-from .api import ApiError, Claim, LeaseLost
+from .api import ApiError, Claim, KeyRejected, LeaseLost
 from .config import RunnerConfig
 from .health import Health
 
@@ -35,6 +37,7 @@ logger = logging.getLogger("sandbox_runner")
 class Api(Protocol):
     def claim(self) -> Claim | None: ...
     def heartbeat(self, claim: Claim) -> None: ...
+    def release(self, claim: Claim) -> None: ...
     def post_result(self, claim: Claim, payload: dict[str, Any]) -> str: ...
 
 
@@ -59,6 +62,10 @@ class Runner:
         self.docker = docker if docker is not None else getattr(executor, "client", None)
         self.download = download
         self.health = health
+        # M2: the jobs running now, so a stop can kill their containers and hand them back.
+        self._active: dict[int, Claim] = {}
+        self._active_lock = threading.Lock()
+        self._stopping = threading.Event()
 
     def _api_ok(self) -> None:
         if self.health is not None:
@@ -98,8 +105,10 @@ class Runner:
             try:
                 self.api.heartbeat(claim)
                 self._api_ok()
-            except LeaseLost:
-                logger.warning("run %s: lease lost; stopping its containers", claim.run_id)
+            except (LeaseLost, KeyRejected) as exc:
+                # L2: a rejected (revoked) key is as final as a lost lease: nothing this job
+                # produces could be posted, and its run is already back in the queue.
+                logger.warning("run %s: %s; stopping its containers", claim.run_id, exc)
                 lost.set()
                 self._abort(claim.label)
                 return
@@ -155,8 +164,42 @@ class Runner:
             logger.info("run %s: result accepted (%s)", claim.run_id, status)
             return "posted"
 
+    def _release(self, claim: Claim) -> None:
+        try:
+            self.api.release(claim)
+            logger.info("run %s: handed back to the queue", claim.run_id)
+        except (LeaseLost, ApiError) as exc:  # the lease expiry re-queues it instead
+            logger.warning("run %s: release failed: %s", claim.run_id, exc)
+
+    def shutdown(self) -> int:
+        """M2 (on SIGTERM): stop claiming, kill this runner's job containers now, and hand
+        their runs back without spending a claim. Their results are never posted. Returns how
+        many jobs were stopped."""
+        with self._active_lock:
+            self._stopping.set()
+            claims = list(self._active.values())
+        for claim in claims:
+            logger.warning("run %s: stopping (runner shutting down)", claim.run_id)
+            self._abort(claim.label)
+            self._release(claim)
+        return len(claims)
+
     def process(self, claim: Claim) -> str:
-        """Run one claimed job: "posted", "lease-lost" or "dropped"."""
+        """Run one claimed job: "posted", "lease-lost", "dropped" or "released"."""
+        with self._active_lock:
+            stopping = self._stopping.is_set()
+            if not stopping:
+                self._active[claim.run_id] = claim
+        if stopping:  # claimed just as the stop came in: hand it back unrun
+            self._release(claim)
+            return "released"
+        try:
+            return self._process(claim)
+        finally:
+            with self._active_lock:
+                self._active.pop(claim.run_id, None)
+
+    def _process(self, claim: Claim) -> str:
         logger.info("run %s: claimed (%s)", claim.run_id, claim.label)
         done, lost = threading.Event(), threading.Event()
         beat = threading.Thread(
@@ -170,6 +213,8 @@ class Runner:
             beat.join()
         if lost.is_set():
             return "lease-lost"
+        if self._stopping.is_set():  # shutdown() killed it and handed the run back
+            return "released"
         return self._post(claim, result)
 
     # --- the loop ---------------------------------------------------------------------------
@@ -189,7 +234,7 @@ class Runner:
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=self.config.concurrency, thread_name_prefix="sandbox-job"
         ) as pool:
-            while not stop.is_set():
+            while not stop.is_set() and not self._stopping.is_set():
                 if self.health is not None:
                     self.health.loop()
                 running = {f for f in running if not f.done()}

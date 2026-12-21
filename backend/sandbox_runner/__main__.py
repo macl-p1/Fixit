@@ -74,7 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
 
     def _stop(signum: int, frame: Any) -> None:
+        # M2: don't wait for running jobs (a run can take ~14 minutes, the stop grace period is
+        # far shorter): kill their containers now and hand their runs back to the queue.
         stop.set()
+        threading.Thread(target=runner.shutdown, name="shutdown").start()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)

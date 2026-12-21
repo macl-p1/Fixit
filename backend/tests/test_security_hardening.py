@@ -461,13 +461,21 @@ SAFE_PROD = {
     "DJANGO_ALLOWED_HOSTS": "buildfix.example",
     "DATABASE_URL": "sqlite:///:memory:",
     "GITHUB_ALLOWED_ACCOUNTS": "acme",
+    "SANDBOX_ARCHIVE_STORAGE": "s3",
+    "SANDBOX_ARCHIVE_BUCKET": "buildfix-handoff",
+    "SANDBOX_ARCHIVE_KMS_KEY_ID": "arn:aws:kms:eu-west-1:123456789012:key/abc",
 }
 
 
-def _load_prod(**overrides: str) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DJANGO_", "GITHUB_"))}
+def _load_prod(**overrides: str | None) -> subprocess.CompletedProcess[str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("DJANGO_", "GITHUB_", "SANDBOX_ARCHIVE_"))
+    }
     env.update(SAFE_PROD)
     env.update(overrides)
+    env = {k: v for k, v in env.items() if v is not None}
     code = "import django; django.setup(); from django.conf import settings; print(settings.ADMIN_ENABLED, settings.SANDBOX_REQUIRED_RUNTIME, settings.REGISTRATION_MODE)"
     return subprocess.run(
         [sys.executable, "-c", code],
@@ -495,12 +503,21 @@ def test_production_defaults_are_closed() -> None:
         {"SANDBOX_REQUIRED_RUNTIME": "runc"},
         {"DJANGO_ALLOWED_HOSTS": "*"},
         {"TRUSTED_PROXY_COUNT": "1"},
+        # M1: archives go through S3 (version-pinned, SSE-KMS) in production, never through
+        # the app's own signed URLs, whose tokens would end up in access logs.
+        {"SANDBOX_ARCHIVE_STORAGE": "local"},
+        {"SANDBOX_ARCHIVE_STORAGE": None},
+        {"SANDBOX_ARCHIVE_BUCKET": None},
+        {"SANDBOX_ARCHIVE_KMS_KEY_ID": None},
+        {"SANDBOX_ARCHIVE_KMS_KEY_ID": ""},
     ],
 )
-def test_production_refuses_to_start_with_unsafe_settings(overrides: dict[str, str]) -> None:
+def test_production_refuses_to_start_with_unsafe_settings(
+    overrides: dict[str, str | None],
+) -> None:
     result = _load_prod(**overrides)
     assert result.returncode != 0
-    assert "unsafe production settings" in result.stderr
+    assert "unsafe production settings" in result.stderr or "SANDBOX_ARCHIVE" in result.stderr
 
 
 # -- local secrets -----------------------------------------------------------------------------

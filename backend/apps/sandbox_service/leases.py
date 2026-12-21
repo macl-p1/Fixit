@@ -55,6 +55,62 @@ def _lease_fields_cleared(run: SandboxRun) -> None:
     run.lease_expires_at = None
 
 
+def _requeue_released(run: SandboxRun) -> None:
+    """Back to the queue, on purpose (the holder is stopping, or its key was revoked): the
+    claim it used is given back, unlike a lost host's. The archive stays for the next runner."""
+    _lease_fields_cleared(run)
+    run.status = RunStatus.QUEUED
+    run.started_at = None
+    run.image = ""
+    run.claim_count = max(run.claim_count - 1, 0)
+    run.save(
+        update_fields=[
+            "status",
+            "started_at",
+            "image",
+            "claim_count",
+            "leased_by",
+            "lease_hash",
+            "lease_expires_at",
+        ]
+    )
+
+
+def release(key: SandboxRunnerKey, run_id: int, lease: str, now: datetime | None = None) -> None:
+    """M2: the key holding this lease hands the run back (it is stopping). Only the holder, with
+    that exact, unexpired lease; the lease is dead afterwards."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        _requeue_released(_held_lease(key, run_id, lease, now))
+
+
+def revoke_key(key_id: str, now: datetime | None = None) -> int:
+    """L2: revoke a runner key and hand back every lease it holds, at once. Returns how many.
+    Raises SandboxRunnerKey.DoesNotExist if there's no active key with that ID. Locks the key
+    row as claims do, so a claim can't slip in between."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        key = (
+            SandboxRunnerKey.objects.select_for_update()
+            .filter(key_id=key_id, revoked_at__isnull=True)
+            .first()
+        )
+        if key is None:
+            raise SandboxRunnerKey.DoesNotExist
+        key.revoked_at = now
+        key.save(update_fields=["revoked_at"])
+        held = (
+            SandboxRun.objects.select_for_update()
+            .filter(leased_by=key, status=RunStatus.RUNNING)
+            .exclude(lease_hash="")
+        )
+        released = 0
+        for run in held:
+            _requeue_released(run)
+            released += 1
+    return released
+
+
 def release_expired_leases(now: datetime | None = None) -> int:
     """Re-queue (once) or fail the API-leased runs whose lease has run out."""
     now = now or timezone.now()

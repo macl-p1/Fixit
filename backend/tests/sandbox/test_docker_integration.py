@@ -7,11 +7,13 @@ the sandbox safe for arbitrary untrusted repositories (no gVisor or dedicated ho
 import contextlib
 import io
 import os
+import signal
 import subprocess
 import sys
 import tarfile
 import time
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -625,3 +627,180 @@ def test_sandbox_runner_end_to_end_with_the_real_executor(  # type: ignore[no-un
     assert run_row.failing_node_ids() == ["test_calc.py::test_bad"]
     leftovers = docker_client.containers.list(all=True, filters={"label": "buildfix.sandbox=1"})
     assert leftovers == []
+
+
+# --- M2: killing a real runner process mid-run --------------------------------------------------
+
+SLOW_TEST = "import time\n\ndef test_slow():\n    time.sleep(20)\n    assert True\n"
+
+
+def _runner_env(url: str, key: str, health: str) -> dict[str, str]:
+    """The environment of a real `python -m sandbox_runner`: dev http mode against the live
+    test server, this module's sandbox network/proxy/runtime, and nothing else."""
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "DJANGO_SETTINGS_MODULE": "sandbox_runner.settings",
+        "BUILDFIX_API_URL": url,
+        "BUILDFIX_RUNNER_ALLOW_HTTP": "1",
+        "BUILDFIX_RUNNER_KEY": key,
+        "BUILDFIX_RUNNER_POLL_SECONDS": "0.5",
+        "BUILDFIX_RUNNER_HEARTBEAT_SECONDS": "5",
+        "BUILDFIX_RUNNER_HEALTH_FILE": health,
+        "SANDBOX_IMAGE": LIMITS.image,
+        "SANDBOX_RUNTIME": LIMITS.runtime,
+        "SANDBOX_REQUIRED_RUNTIME": LIMITS.required_runtime,
+        "SANDBOX_NETWORK": LIMITS.network,
+        "SANDBOX_PROXY": LIMITS.proxy,
+        "SANDBOX_CPUS": str(LIMITS.cpus),
+        "SANDBOX_MEMORY": LIMITS.memory,
+        "SANDBOX_PIDS": str(LIMITS.pids),
+        "SANDBOX_WORK_SIZE": LIMITS.work_size,
+        "SANDBOX_DEPS_SIZE": LIMITS.deps_size,
+        "SANDBOX_INSTALL_TIMEOUT": str(LIMITS.install_timeout),
+        "SANDBOX_TEST_TIMEOUT": str(LIMITS.test_timeout),
+    }
+
+
+def _start_runner(env: dict[str, str], log: Any, *args: str) -> subprocess.Popen[bytes]:
+    backend = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return subprocess.Popen(
+        [sys.executable, "-m", "sandbox_runner", *args],
+        cwd=backend,
+        env=env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _wait_for(predicate: Any, timeout: float, what: str) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.25)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+@pytest.fixture
+def slow_run(docker_client, live_server, tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
+    """A queued run whose test sleeps 20 s, a runner key, and the real runner's environment."""
+    from django.test import override_settings
+
+    from apps.sandbox_service import leases
+    from apps.sandbox_service.models import RunKind, SandboxRun
+    from apps.sandbox_service.runner_auth import create_runner_key
+    from apps.sandbox_service.services import write_archive
+    from tests.factories import InvestigationFactory
+
+    monkeypatch.setattr(leases, "resume_agent", lambda _id: None)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "test_slow.py").write_text(SLOW_TEST)
+    with override_settings(
+        SHARED_WORKSPACE_DIR=str(tmp_path / "shared"), SANDBOX_RUNNER_CONCURRENCY=1
+    ):
+        inv = InvestigationFactory()
+        row = SandboxRun.objects.create(
+            investigation=inv,
+            run_number=1,
+            attempt_number=1,
+            kind=RunKind.BASELINE,
+            archive=write_archive(root, investigation_id=inv.pk, run_number=1, label="baseline"),
+            check_command=["python", "-m", "pytest", "-q"],
+            install_commands=VENV,
+        )
+        _, key = create_runner_key("process-kill")
+        env = _runner_env(live_server.url, key, str(tmp_path / "health.json"))
+        label = f"inv-{inv.pk}-run-1-attempt-1-baseline"
+        yield row, env, label, tmp_path
+
+
+def _job_container(client: Any, label: str) -> Any:
+    found = client.containers.list(all=True, filters={"label": f"buildfix.job={label}"})
+    return found[0] if found else None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sigterm_kills_the_job_hands_the_run_back_and_it_completes_later(  # type: ignore[no-untyped-def]
+    docker_client, slow_run
+) -> None:
+    from apps.sandbox_service.models import RunStatus
+    from apps.sandbox_service.services import archive_path
+
+    row, env, label, tmp = slow_run
+    with open(tmp / "runner1.log", "wb") as log:
+        proc = _start_runner(env, log)
+        try:
+            container = _wait_for(lambda: _job_container(docker_client, label), 90, "job container")
+            time.sleep(4)  # past the venv step: pytest is sleeping inside the container now
+            container.reload()
+            assert container.status == "running"
+            started = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=30) == 0
+            stopped_in = time.monotonic() - started
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    output = (tmp / "runner1.log").read_text()
+    assert stopped_in < 15, output  # well inside a 30-60 s stop grace period, not ~20 s+
+    assert _job_container(docker_client, label) is None, "the job's container was left behind"
+    row.refresh_from_db()
+    assert row.status == RunStatus.QUEUED, output
+    assert row.claim_count == 0 and row.lease_hash == "" and row.leased_by is None
+    assert archive_path(row.archive).exists()
+    assert "handed back to the queue" in output
+
+    with open(tmp / "runner2.log", "wb") as log:  # the next runner finishes it
+        assert _start_runner(env, log, "--once").wait(timeout=180) == 0
+    row.refresh_from_db()
+    assert row.status == RunStatus.FINISHED, (tmp / "runner2.log").read_text()
+    assert row.report_status == "ok" and row.failing_node_ids() == []
+    assert row.claim_count == 1
+    assert docker_client.containers.list(all=True, filters={"label": "buildfix.sandbox=1"}) == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sigkill_orphan_is_swept_and_the_run_recovers_after_lease_expiry(  # type: ignore[no-untyped-def]
+    docker_client, slow_run
+) -> None:
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.sandbox_service import leases
+    from apps.sandbox_service.models import RunStatus
+
+    row, env, label, tmp = slow_run
+    with open(tmp / "runner1.log", "wb") as log:
+        proc = _start_runner(env, log)
+        try:
+            orphan = _wait_for(lambda: _job_container(docker_client, label), 90, "job container")
+            time.sleep(4)
+            proc.send_signal(signal.SIGKILL)  # no chance to clean up
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    orphan.reload()
+    assert orphan.status == "running"  # left behind, as after a crash or an OOM kill
+    row.refresh_from_db()
+    assert row.status == RunStatus.RUNNING and row.claim_count == 1
+
+    # The lease runs out (as the beat task would find): back in the queue, the lost host counted.
+    later = timezone.now() + timedelta(seconds=3600)
+    assert leases.release_expired_leases(now=later) == 1
+    row.refresh_from_db()
+    assert row.status == RunStatus.QUEUED and row.claim_count == 1
+
+    with open(tmp / "runner2.log", "wb") as log:  # startup sweep, then the run completes
+        assert _start_runner(env, log, "--once").wait(timeout=180) == 0
+    output = (tmp / "runner2.log").read_text()
+    assert "startup sweep removed" in output
+    assert not any(c.id == orphan.id for c in docker_client.containers.list(all=True)), output
+    row.refresh_from_db()
+    assert row.status == RunStatus.FINISHED, output
+    assert row.report_status == "ok" and row.claim_count == 2
+    assert docker_client.containers.list(all=True, filters={"label": "buildfix.sandbox=1"}) == []

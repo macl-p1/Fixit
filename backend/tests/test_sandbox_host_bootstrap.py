@@ -537,11 +537,18 @@ def test_the_example_config_has_every_setting_and_no_secret_names() -> None:
 FAKE_KEY = "0123456789abcdef." + "K" * 43
 
 
-def fake_bin(tmp_path: Path, *, key: str = FAKE_KEY, containers: str = "") -> Path:
-    """`aws` and `docker` stand-ins that log their arguments (and docker's stdin) to calls.log."""
+def fake_bin(
+    tmp_path: Path, *, key: str = FAKE_KEY, containers: str = "", firewall: bool = True
+) -> Path:
+    """`aws`, `docker` and `iptables` stand-ins that log their arguments (and docker's stdin)
+    to calls.log. `iptables -C` succeeds only when ``firewall`` is True."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
+    log.touch()
+    (bin_dir / "iptables").write_text(
+        f'#!/usr/bin/env bash\necho "iptables $*" >> {log}\nexit {0 if firewall else 1}\n'
+    )
     (bin_dir / "aws").write_text(
         "#!/usr/bin/env bash\n"
         f'echo "aws $*" >> {log}\n'
@@ -636,3 +643,56 @@ def test_sweep_removes_only_old_sandbox_containers(tmp_path: Path) -> None:
     assert removed == ["old1", "old2"]
     assert "docker image prune -f" in calls and "docker volume prune -f" in calls
     assert "removed 2" in proc.stdout
+
+
+# --- H1: the firewall comes before anything starts ------------------------------------------------
+
+
+def test_sandbox_services_never_restart_on_their_own() -> None:
+    """Docker must not start the runner or proxy by itself (at boot, before the firewall unit):
+    systemd owns restarts, and its unit requires the firewall."""
+    for name, svc in sandbox_compose()["services"].items():
+        assert svc["restart"] == "no", name
+    unit = (FILES / "buildfix-sandbox-runner.service").read_text()
+    assert re.search(r"^Restart=always$", unit, re.M)
+
+
+def _runner_up(tmp_path: Path, *, firewall: bool) -> tuple[subprocess.CompletedProcess[str], Path]:
+    bin_dir = fake_bin(tmp_path, firewall=firewall)
+    state = tmp_path / "state"
+    sock = tmp_path / "docker.sock"
+    sock.write_text("")
+    proc = run_with(
+        bin_dir,
+        RUNNER_UP,
+        "--config",
+        write_config(tmp_path / "c.env"),
+        "--state",
+        state,
+        "--docker-socket",
+        sock,
+    )
+    return proc, state
+
+
+def test_runner_up_refuses_without_the_firewall_jump(tmp_path: Path) -> None:
+    proc, state = _runner_up(tmp_path, firewall=False)
+    assert proc.returncode == 1
+    assert "BUILDFIX-FWD" in proc.stderr
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert calls == ["iptables -w -C DOCKER-USER -j BUILDFIX-FWD"]  # no SSM, ECR or Docker
+    assert not (state / "runner.env").exists()
+
+
+def test_runner_up_checks_the_firewall_before_anything_else(tmp_path: Path) -> None:
+    proc, _ = _runner_up(tmp_path, firewall=True)
+    assert proc.returncode == 0, proc.stderr
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert calls[0] == "iptables -w -C DOCKER-USER -j BUILDFIX-FWD"
+    assert any(c.startswith("docker compose") for c in calls)
+
+
+def test_runner_up_check_mode_needs_no_firewall(tmp_path: Path) -> None:
+    bin_dir = fake_bin(tmp_path, firewall=False)
+    proc = run_with(bin_dir, RUNNER_UP, "--config", write_config(tmp_path / "c.env"), "--check")
+    assert proc.returncode == 0, proc.stderr

@@ -3,8 +3,8 @@
 Standard library only. The runner key goes only to the configured API origin: redirects are
 never followed (a 3xx is an error) and environment proxies are ignored. Responses are capped.
 Status codes map to what the runner should do next: 204 = nothing to do; 409/410 = the lease
-is gone (``LeaseLost``); 401/403/404/400/413 = ``ApiError`` that retrying won't fix;
-429/5xx/network = ``ApiError(transient=True)``.
+is gone (``LeaseLost``); 401/403 = ``KeyRejected``; 404/400/413 = ``ApiError`` that
+retrying won't fix; 429/5xx/network = ``ApiError(transient=True)``.
 """
 
 import json
@@ -24,6 +24,11 @@ class ApiError(Exception):
     def __init__(self, message: str, *, transient: bool) -> None:
         super().__init__(message)
         self.transient = transient
+
+
+class KeyRejected(ApiError):
+    """401/403: the server no longer accepts this runner key (revoked or wrong). L2: a job
+    running under it is stopped; nothing it produces could be posted anyway."""
 
 
 class LeaseLost(Exception):
@@ -165,7 +170,7 @@ class RunnerApi:
         if 300 <= status < 400:
             raise ApiError(f"{action}: redirect ({status}) refused", transient=False)
         if status in (401, 403):
-            raise ApiError(f"{action}: runner key rejected ({status})", transient=False)
+            raise KeyRejected(f"{action}: runner key rejected ({status})", transient=False)
         if status == 404:
             raise ApiError(f"{action}: job API not found or off ({status})", transient=False)
         if status == 429 or status >= 500:
@@ -190,6 +195,12 @@ class RunnerApi:
         result = self._post("heartbeat/", {"run_id": claim.run_id, "lease": claim.lease})
         if result.status != 200:
             self._raise_for(result, "heartbeat", lease=True)
+
+    def release(self, claim: Claim) -> None:
+        """M2: hand the run back to the queue (this runner is stopping)."""
+        result = self._post("release/", {"run_id": claim.run_id, "lease": claim.lease})
+        if result.status not in (200, 204):
+            self._raise_for(result, "release", lease=True)
 
     def post_result(self, claim: Claim, payload: dict[str, Any]) -> str:
         result = self._post(

@@ -17,7 +17,12 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 
 def env(**extra: str) -> dict[str, str]:
-    base = {"BUILDFIX_API_URL": "https://api.example.test", "BUILDFIX_RUNNER_KEY": KEY}
+    base = {
+        "BUILDFIX_API_URL": "https://api.example.test",
+        "BUILDFIX_RUNNER_KEY": KEY,
+        "SANDBOX_RUNTIME": "runsc",
+        "SANDBOX_REQUIRED_RUNTIME": "runsc",
+    }
     base.update(extra)
     return base
 
@@ -185,3 +190,46 @@ def test_runner_never_loads_the_database_layer() -> None:
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "[]"
+
+
+# --- L1: production mode requires gVisor -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"SANDBOX_RUNTIME": None, "SANDBOX_REQUIRED_RUNTIME": None},
+        {"SANDBOX_REQUIRED_RUNTIME": None},
+        {"SANDBOX_RUNTIME": None},
+        {"SANDBOX_REQUIRED_RUNTIME": ""},
+        {"SANDBOX_RUNTIME": "runc", "SANDBOX_REQUIRED_RUNTIME": "runc"},
+        {"SANDBOX_RUNTIME": "runc"},
+        {"SANDBOX_REQUIRED_RUNTIME": "runc"},
+        {"SANDBOX_RUNTIME": "RUNSC", "SANDBOX_REQUIRED_RUNTIME": "RUNSC"},
+    ],
+)
+def test_production_mode_refuses_without_gvisor(changes: dict[str, str | None]) -> None:
+    environ = env()
+    for name, value in changes.items():
+        if value is None:
+            environ.pop(name, None)
+        else:
+            environ[name] = value
+    with pytest.raises(ConfigError, match="runsc"):
+        load_config(environ)
+
+
+def test_production_mode_with_gvisor_is_accepted() -> None:
+    assert load_config(env()).api_url == "https://api.example.test"
+
+
+def test_dev_http_mode_keeps_runc_as_the_default() -> None:
+    environ = env(BUILDFIX_API_URL="http://api:8000", BUILDFIX_RUNNER_ALLOW_HTTP="1")
+    environ.pop("SANDBOX_RUNTIME")
+    environ.pop("SANDBOX_REQUIRED_RUNTIME")
+    assert load_config(environ).allow_http
+
+
+def test_dev_http_mode_can_still_opt_into_gvisor() -> None:
+    environ = env(BUILDFIX_API_URL="http://api:8000", BUILDFIX_RUNNER_ALLOW_HTTP="1")
+    assert load_config(environ).allow_http  # runsc + required runsc, as `make up-gvisor` sets

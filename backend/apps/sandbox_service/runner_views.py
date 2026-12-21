@@ -118,6 +118,24 @@ class HeartbeatView(RunnerView):
 
 
 @extend_schema(exclude=True)
+class ReleaseView(RunnerView):
+    """M2: a stopping runner hands its run back to the queue (without spending a claim). Only
+    the key holding the lease, with that lease; 409 otherwise, 410 once it has expired."""
+
+    def post(self, request: Request) -> Response:
+        body = HeartbeatSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        try:
+            leases.release(self.runner_key(request), data["run_id"], data["lease"])
+        except leases.LeaseExpired:
+            return Response({"detail": "Lease expired."}, status=status.HTTP_410_GONE)
+        except leases.LeaseConflict:
+            return Response({"detail": "Not your lease."}, status=status.HTTP_409_CONFLICT)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@extend_schema(exclude=True)
 class ResultView(RunnerView):
     max_body = MAX_RESULT_BYTES
 
@@ -147,8 +165,10 @@ _FORBIDDEN = {"detail": "Archive link invalid or expired."}
 
 @extend_schema(exclude=True)
 class ArchiveView(APIView):
-    """GET a claimed run's archive in dev (LocalStorage). The signed token in ``?t=`` is the
-    credential: the token sits in the query string, which Django's request logging leaves out.
+    """GET a claimed run's archive in dev (LocalStorage; production must use S3, enforced in
+    prod.py). The signed token in ``?t=`` is the credential. Request lines that carry it are
+    logged with ``t=<redacted>`` (apps.core.log_filters, on the dev server's logger); any other
+    access log in front of this view would need the same treatment.
     It is refused unless the signature is valid and under SANDBOX_ARCHIVE_URL_SECONDS old,
     and the run is still running under that very lease-holding key, with the same archive,
     digest and size. The file is hashed into a private copy and only that copy is served,

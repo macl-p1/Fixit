@@ -19,6 +19,7 @@ from sandbox_runner.api import (
     ApiError,
     Claim,
     HttpResult,
+    KeyRejected,
     LeaseLost,
     RunnerApi,
     urllib_transport,
@@ -238,3 +239,37 @@ def test_unreachable_api_is_transient() -> None:
     with pytest.raises(ApiError) as info:
         client.claim()
     assert info.value.transient
+
+
+# --- M2: release; L2: a rejected key -----------------------------------------------------------
+
+
+def test_release() -> None:
+    client, transport = api(ok(CLAIM_BODY), HttpResult(204, b""))
+    claim = client.claim()
+    assert claim is not None
+    client.release(claim)
+    req = transport.requests[1]
+    assert req["url"].endswith("/api/internal/sandbox/release/")
+    assert json.loads(req["body"]) == {"run_id": 7, "lease": "L" * 43}
+
+
+@pytest.mark.parametrize("status", [409, 410])
+def test_release_of_a_lost_lease(status: int) -> None:
+    client, _ = api(ok(CLAIM_BODY), HttpResult(status, b"{}"))
+    claim = client.claim()
+    assert claim is not None
+    with pytest.raises(LeaseLost):
+        client.release(claim)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_rejected_key_is_its_own_error(status: int) -> None:
+    client, _ = api(ok(CLAIM_BODY), HttpResult(status, b"{}"), HttpResult(status, b"{}"))
+    claim = client.claim()
+    assert claim is not None
+    with pytest.raises(KeyRejected) as exc:
+        client.heartbeat(claim)
+    assert isinstance(exc.value, ApiError) and not exc.value.transient  # still an ApiError
+    with pytest.raises(KeyRejected):
+        client.release(claim)

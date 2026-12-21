@@ -2,6 +2,7 @@
 # Start the sandbox runner and egress proxy on the sandbox host (Phase 6.3 S7).
 # Installed as /usr/local/sbin/buildfix-sandbox-runner-up; run by buildfix-sandbox-runner.service.
 #
+#   0. Refuses to start unless the host firewall jump (DOCKER-USER -> BUILDFIX-FWD) exists.
 #   1. Reads the runner key from SSM (SecureString) into /etc/buildfix/runner.env (root, 0600).
 #      It is the host's only secret; nothing else secret is ever written here.
 #   2. Logs in to ECR, pulls the runner, proxy and sandbox images BY DIGEST, logs out again.
@@ -78,6 +79,14 @@ VARS
 if [ "$CHECK" = 1 ]; then
   compose_env
   exit 0
+fi
+
+# H1: the host firewall must be in place before anything else happens (no secrets read, no
+# images pulled, nothing started). systemd also Requires the firewall unit; this check holds even
+# if the unit "succeeded" but the rules are gone (e.g. flushed by hand).
+if ! iptables -w -C DOCKER-USER -j BUILDFIX-FWD 2>/dev/null; then
+  echo "runner-up: firewall jump DOCKER-USER -> BUILDFIX-FWD missing; refusing to start" >&2
+  exit 1
 fi
 
 umask 077

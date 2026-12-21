@@ -46,7 +46,7 @@ services:
     user: "65534:65534"
     mem_limit: 256m
     pids_limit: 64
-    restart: unless-stopped
+    restart: "no"   # systemd (buildfix-sandbox-runner.service) owns restarts, after the firewall
     logging: *logging
 
   # The only service with the Docker socket (root on this host). Its environment holds its runner
@@ -96,7 +96,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
-    restart: unless-stopped
+    restart: "no"   # systemd (buildfix-sandbox-runner.service) owns restarts, after the firewall
     stop_grace_period: 60s
     logging: *logging
     depends_on:
