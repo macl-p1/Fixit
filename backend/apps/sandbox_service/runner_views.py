@@ -1,7 +1,7 @@
 """The internal sandbox job API: /api/internal/sandbox/ (Phase 6.3, SPEC §3.6).
 
 Only a sandbox runner key gets in (no session, no CSRF), the views are left out of the public
-OpenAPI schema, and they answer 404 unless SANDBOX_DISPATCH is "runner".
+OpenAPI schema. With no runner keys (`manage.py runner_key`) nothing can use them.
 """
 
 import hashlib
@@ -27,7 +27,7 @@ from . import leases
 from .handoff import SIGNING_SALT, ArchiveUnavailable, LocalStorage, get_storage
 from .models import RunStatus, SandboxRun, SandboxRunnerKey
 from .result_schema import MAX_RESULT_BYTES, InvalidResult, parse_result
-from .runner_auth import IsRunner, RunnerKeyAuthentication, require_runner_dispatch
+from .runner_auth import IsRunner, RunnerKeyAuthentication
 
 MAX_BODY = 4096  # claim and heartbeat bodies are tiny
 
@@ -81,7 +81,6 @@ class RunnerView(APIView):
     max_body = MAX_BODY
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        require_runner_dispatch()
         length = request.META.get("CONTENT_LENGTH") or "0"
         if not length.isdigit() or int(length) > self.max_body:
             raise BodyTooLarge
@@ -161,7 +160,6 @@ class ArchiveView(APIView):
     http_method_names = ["get"]  # noqa: RUF012 - Django declares it as a plain list
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        require_runner_dispatch()
         if not isinstance(get_storage(), LocalStorage):
             raise Http404  # S3 URLs point at S3, never here
         super().initial(request, *args, **kwargs)

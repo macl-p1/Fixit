@@ -592,7 +592,6 @@ def test_sandbox_runner_end_to_end_with_the_real_executor(  # type: ignore[no-un
     )
     with override_settings(
         SHARED_WORKSPACE_DIR=str(tmp_path / "shared"),
-        SANDBOX_DISPATCH="runner",
         SANDBOX_RUNNER_CONCURRENCY=1,
     ):
         inv = InvestigationFactory()

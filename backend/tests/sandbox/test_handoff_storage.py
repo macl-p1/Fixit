@@ -215,10 +215,8 @@ class TestS3:
             storage.delete("inv-1-run-1/a.tar")
         stub.assert_no_pending_responses()
 
-    def test_s3_needs_runner_dispatch(self) -> None:
-        with override_settings(
-            SANDBOX_ARCHIVE_STORAGE="s3", SANDBOX_DISPATCH="celery", SANDBOX_ARCHIVE_BUCKET="b"
-        ):
+    def test_s3_needs_a_bucket(self) -> None:
+        with override_settings(SANDBOX_ARCHIVE_STORAGE="s3", SANDBOX_ARCHIVE_BUCKET=""):
             from django.core.exceptions import ImproperlyConfigured
 
             with pytest.raises(ImproperlyConfigured):

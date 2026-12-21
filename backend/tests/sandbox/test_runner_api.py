@@ -48,7 +48,6 @@ CLAIM_FIELDS = {
 def runner_settings(tmp_path: Path) -> Any:
     with override_settings(
         SHARED_WORKSPACE_DIR=str(tmp_path / "shared"),
-        SANDBOX_DISPATCH="runner",
         SANDBOX_RUNNER_CONCURRENCY=1,
         SANDBOX_LEASE_SECONDS=300,
     ):
@@ -182,12 +181,6 @@ class TestRunnerAuth:
         assert secret not in row.secret_hash
         assert row.secret_hash == hashlib.sha256(secret.encode()).hexdigest()
         assert len(secret) >= 43  # 256 bits, url-safe base64
-
-    def test_api_is_off_unless_runner_dispatch(self, key: tuple[SandboxRunnerKey, str]) -> None:
-        _, token = key
-        with override_settings(SANDBOX_DISPATCH="celery"):
-            assert runner(token).post(CLAIM).status_code == 404
-            assert runner(token).post(HEARTBEAT, {}, format="json").status_code == 404
 
     def test_not_in_the_public_schema(self, key: tuple[SandboxRunnerKey, str]) -> None:
         client = APIClient()

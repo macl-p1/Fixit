@@ -42,10 +42,10 @@ def default_deps() -> AgentDeps:
 
     if not settings.OPENAI_API_KEY:
         raise ImproperlyConfigured("Set OPENAI_API_KEY to run the agent")
-    from .sandbox_dispatch import CelerySandbox
+    from .sandbox_dispatch import RunnerSandbox
 
     llm = OpenAIClient(api_key=settings.OPENAI_API_KEY, model=settings.BUILDFIX_LLM_MODEL)
-    return AgentDeps(llm=llm, github=get_github_client(), sandbox=CelerySandbox())
+    return AgentDeps(llm=llm, github=get_github_client(), sandbox=RunnerSandbox())
 
 
 def _postgres_conninfo() -> str:

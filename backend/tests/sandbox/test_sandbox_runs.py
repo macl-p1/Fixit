@@ -9,7 +9,6 @@ import pytest
 from django.db import IntegrityError, transaction
 from django.test import override_settings
 
-from apps.sandbox_service import tasks as sandbox_tasks
 from apps.sandbox_service.executor import SandboxJob, SandboxResult
 from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
 from apps.sandbox_service.services import archive_path, execute_pending_runs, write_archive
@@ -148,36 +147,6 @@ def test_executor_setup_errors_are_saved() -> None:
     execute_pending_runs(run.investigation_id, 1, 1, RecordingExecutor({"patched": result}))
     run.refresh_from_db()
     assert run.status == RunStatus.ERROR and "docker daemon" in run.error
-
-
-def test_task_runs_then_resumes_the_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    name = write_archive(
-        make_workspace(tmp_path), investigation_id=1, run_number=1, label="attempt-1"
-    )
-    run = queue_run(RunKind.PATCHED, name)
-    executor = RecordingExecutor()
-    resumed: list[int] = []
-    monkeypatch.setattr(sandbox_tasks, "get_executor", lambda: executor)
-    monkeypatch.setattr(sandbox_tasks, "resume_agent", lambda pk: resumed.append(pk))
-    sandbox_tasks.run_validation.delay(run.investigation_id, 1, 1).get()
-    assert len(executor.jobs) == 1 and resumed == [run.investigation_id]
-
-
-def test_task_marks_runs_errored_when_docker_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run = queue_run(RunKind.PATCHED, "inv-1-run-1/attempt-1.tar")
-    resumed: list[int] = []
-
-    def no_docker() -> Any:
-        raise RuntimeError("Cannot connect to the Docker daemon")
-
-    monkeypatch.setattr(sandbox_tasks, "get_executor", no_docker)
-    monkeypatch.setattr(sandbox_tasks, "resume_agent", lambda pk: resumed.append(pk))
-    sandbox_tasks.run_validation.delay(run.investigation_id, 1, 1).get()
-    run.refresh_from_db()
-    assert run.status == RunStatus.ERROR and "Docker" in run.error
-    assert resumed == [run.investigation_id]  # the agent decides what an error means
 
 
 RESULTS = [

@@ -547,7 +547,7 @@ Internet ──► AWS WAF ──► Application Load Balancer :443 (HTTP→HTTP
 VPC, 2 AZs · public subnets: ALB + the two hosts (outbound via Internet Gateway, no NAT)
              private subnets: RDS + ElastiCache (no internet route)
 ┌─ App host · EC2 t3.medium · Compose ─────────┐   ┌─ Sandbox host · EC2 t3.large · Compose ───────┐
-│ api      Django + gunicorn                    │   │ sandbox-worker  Celery "sandbox" queue          │
+│ api      Django + gunicorn                    │   │ sandbox-runner  pulls the job API (HTTPS)       │
 │ web      Next.js (next start)                 │   │ dockerd + gVisor (runsc) runner containers      │
 │ worker   Celery "agent" queue                 │   │ egress proxy (PyPI allowlist, D9) for installs  │
 │ beat     Celery beat (single instance)        │   │ SG inbound: none · no SSH (SSM only)            │
@@ -635,7 +635,7 @@ Each task lists its **objective**, **steps**, **acceptance criteria**, **securit
 #### 6.3 Secure sandbox isolation
 - **Objective:** Repository code runs on a dedicated host that holds no application secrets, under gVisor, with no route to metadata or internal services and restricted egress during installs.
 - **Steps:**
-  1. **Sandbox host** (from 6.1) runs only `sandbox-worker`, `dockerd` with `runsc` as the sandbox runtime (`SANDBOX_RUNTIME=runsc`), and the runner image pulled from ECR.
+  1. **Sandbox host** (from 6.1) runs only `sandbox-runner` (S4/S5; it replaced the Celery `sandbox-worker`), `dockerd` with `runsc` as the sandbox runtime (`SANDBOX_RUNTIME=runsc`), and the runner image pulled from ECR.
   2. **Hand-off through S3 instead of a shared volume:** the agent uploads the workspace tarball to `s3://<handoff>/inv-<id>/run-<n>/<label>.tar` (SSE-KMS, 1-day lifecycle). The sandbox host's role can only `GetObject`/`DeleteObject` there. TDD in `sandbox_service/services.py` (a storage interface; the local volume stays for dev).
   3. **Results without database access** (D8): the sandbox task sends its result (status, exit code, output tail, per-test results, re-run) as a message on the `agent` queue. A small agent-side task validates it against the queued `SandboxRun` (same investigation/run/attempt/kind, status `running`), saves it, and resumes the investigation. TDD with forged and replayed results.
   4. **Network:** IMDSv2 hop limit 1, plus `DOCKER-USER` rules on the runner bridge (drop host, VPC CIDR, RFC 1918, link-local, metadata).
@@ -664,7 +664,8 @@ Each task lists its **objective**, **steps**, **acceptance criteria**, **securit
   - [x] S2 result validation + resume: strict schema, lease checks, re-redaction, resume once per attempt (2026-12-21)
   - [x] S3 storage hand-off: signed URLs (local) / version-pinned presigned GETs (S3), verified runner download (2026-12-21)
   - [x] S4 sandbox-runner: standalone process, env allowlist, heartbeat/retry/backoff, startup sweep, verified downloads (2026-12-21)
-  - [ ] S5 dev cut-over · [ ] S7–S9 host, AWS, real-host tests
+  - [x] S5 dev cut-over: Compose runs sandbox-runner; Celery `sandbox` queue, `sandbox-worker` and its DB role retired (2026-12-21)
+  - [ ] S7–S9 host, AWS, real-host tests
 
 #### 6.4 GitHub App and webhook security
 - **Objective:** A production GitHub App with least privilege, webhooks that can't be forged, replayed or used to flood us, and installations limited to accounts we allow.

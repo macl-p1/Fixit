@@ -15,8 +15,8 @@ class RunStatus(models.TextChoices):
     ERROR = "error", "Sandbox error"
 
 
-# The only columns the sandbox worker writes (its DB role may update nothing else, see
-# management/commands/setup_sandbox_db_role.py).
+# The columns a sandbox result may set (``services._save``; posted by sandbox-runner through
+# the job API and checked by result_schema.py). Nothing else about a run comes from a runner.
 RESULT_FIELDS = (
     "status",
     "started_at",

@@ -29,7 +29,6 @@ from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
 from apps.sandbox_service.result_schema import result_payload
 from apps.sandbox_service.runner_auth import create_runner_key
 from apps.sandbox_service.services import write_archive
-from apps.sandbox_service.tasks import run_validation
 from tests.factories import InvestigationFactory
 from tests.sandbox.fake_runner import FakeRunner, client_transport
 from tests.sandbox.test_runner_results import GOOD
@@ -45,7 +44,6 @@ ARCHIVE = "/api/internal/sandbox/archive/"
 def runner_settings(tmp_path: Path) -> Any:
     with override_settings(
         SHARED_WORKSPACE_DIR=str(tmp_path / "shared"),
-        SANDBOX_DISPATCH="runner",
         SANDBOX_RUNNER_CONCURRENCY=1,
         SANDBOX_LEASE_SECONDS=300,
     ):
@@ -261,11 +259,6 @@ class TestDownload:
         (tmp_path / "shared" / run.archive).unlink()
         assert get(body["archive_url"]).status_code in (403, 409)
 
-    def test_off_unless_runner_dispatch(self, tmp_path: Path) -> None:
-        _, _, body = claim(tmp_path)
-        with override_settings(SANDBOX_DISPATCH="celery"):
-            assert get(body["archive_url"]).status_code == 404
-
     def test_only_get(self, tmp_path: Path) -> None:
         _, _, body = claim(tmp_path)
         url = urlsplit(body["archive_url"])
@@ -278,42 +271,6 @@ class TestDownload:
             get(body["archive_url"])
             APIClient().get(ARCHIVE, {"t": token + "x"})  # a 403 is logged by Django
         assert token not in caplog.text
-
-
-class TestDefaultsAndCelery:
-    def test_dispatch_is_off_by_default(self) -> None:
-        from config.settings import base
-
-        assert base.env("SANDBOX_DISPATCH", default="celery") == "celery"
-        assert base.SANDBOX_ARCHIVE_STORAGE in ("local",)
-
-    def test_api_off_with_default_dispatch(self, tmp_path: Path) -> None:
-        run = queue(tmp_path)
-        with override_settings(SANDBOX_DISPATCH="celery"):
-            assert runner_client().post(CLAIM).status_code == 404
-            assert APIClient().get(ARCHIVE, {"t": "x"}).status_code == 404
-        assert SandboxRun.objects.get(pk=run.pk).status == RunStatus.QUEUED
-
-    def test_celery_worker_still_reads_the_shared_folder(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from apps.sandbox_service import tasks
-
-        run = queue(tmp_path)
-        seen: list[bytes] = []
-
-        class Exec:
-            def run(self, job: Any) -> Any:
-                seen.append(job.archive)
-                return GOOD
-
-        monkeypatch.setattr(tasks, "get_executor", Exec)
-        monkeypatch.setattr(tasks, "resume_agent", lambda _id: None)
-        with override_settings(SANDBOX_DISPATCH="celery"):
-            run_validation(run.investigation_id, 1, 1)
-        run.refresh_from_db()
-        assert run.status == RunStatus.FINISHED and names(seen[0]) == ["test_x.py"]
-        assert not (tmp_path / "shared" / run.archive).exists()
 
 
 def test_fake_runner_transfers_through_the_api(tmp_path: Path, resumed: list[int]) -> None:

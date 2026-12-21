@@ -14,11 +14,9 @@ def test_celery_queues_route_by_task_prefix() -> None:
 
     router = app.amqp.router
     assert router.route({}, "agent.ping")["queue"].name == "agent"
-    assert router.route({}, "sandbox.ping")["queue"].name == "sandbox"
 
 
 def test_ping_tasks_run_eagerly() -> None:
-    from apps.core.tasks import agent_ping, sandbox_ping
+    from apps.core.tasks import agent_ping
 
     assert agent_ping.delay().get() == "pong"
-    assert sandbox_ping.delay().get() == "pong"

@@ -62,7 +62,6 @@ GOOD = SandboxResult(
 def runner_settings(tmp_path: Path) -> Any:
     with override_settings(
         SHARED_WORKSPACE_DIR=str(tmp_path / "shared"),
-        SANDBOX_DISPATCH="runner",
         SANDBOX_RUNNER_CONCURRENCY=1,
         SANDBOX_LEASE_SECONDS=300,
     ):
@@ -250,11 +249,6 @@ class TestLease:
             RESULT, {"run_id": run.pk, "lease": lease, "result": payload()}, format="json"
         )
         assert resp.status_code == 401
-
-    def test_off_unless_runner_dispatch(self, tmp_path: Path) -> None:
-        run, client, lease = claimed(tmp_path)
-        with override_settings(SANDBOX_DISPATCH="celery"):
-            assert post(client, run.pk, lease, payload()).status_code == 404
 
 
 # --- size and schema -------------------------------------------------------------------------

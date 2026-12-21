@@ -1,18 +1,9 @@
-"""Celery tasks for the ``sandbox`` queue. Only the sandbox worker consumes this queue."""
-
-from typing import Any
+"""Celery side of sandbox runs (Phase 6.3). Jobs no longer go through a queue: sandbox-runner
+pulls queued SandboxRun rows from the internal job API. What's left here runs on the
+``agent`` queue: waking the agent when an attempt's runs are done, and releasing leases of
+runners that stopped heartbeating."""
 
 from celery import shared_task
-
-from .services import Executor, execute_pending_runs, mark_unrun_as_error, run_time_limit
-
-_LIMIT = run_time_limit()
-
-
-def get_executor() -> Executor:
-    from .executor import DockerExecutor
-
-    return DockerExecutor()
 
 
 def resume_agent(investigation_id: int) -> None:
@@ -21,14 +12,10 @@ def resume_agent(investigation_id: int) -> None:
     run_investigation.delay(investigation_id)
 
 
-@shared_task(name="sandbox.run_validation", acks_late=True, time_limit=2 * _LIMIT + 60)
-def run_validation(investigation_id: int, run_number: int, attempt: int) -> dict[str, Any]:
-    """Run the queued baseline/patched checks for one attempt, then wake the agent up."""
-    try:
-        executor = get_executor()
-        runs = execute_pending_runs(investigation_id, run_number, attempt, executor)
-    except Exception as exc:  # noqa: BLE001 - record it; the agent decides what it means
-        mark_unrun_as_error(investigation_id, run_number, attempt, f"{type(exc).__name__}: {exc}")
-        runs = []
-    resume_agent(investigation_id)
-    return {"ran": [r.kind for r in runs]}
+@shared_task(name="agent.release_expired_sandbox_leases", acks_late=True)
+def release_expired_sandbox_leases() -> int:
+    """Re-queue (once) or fail runs whose runner stopped heartbeating, even when no runner is
+    claiming (claims also do this). Scheduled every minute by beat."""
+    from . import leases
+
+    return leases.release_expired_leases()

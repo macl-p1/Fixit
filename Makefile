@@ -13,7 +13,7 @@ FE_RUN := docker run --rm -u $(UID):$(GID) -e HOME=/tmp -e npm_config_cache=/tmp
 	-v $(CURDIR):/repo -w /repo/frontend node:22-alpine
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs ps migrate makemigrations shell superuser test test-docker test-docker-runsc lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
+.PHONY: help env up runner-key down logs ps migrate makemigrations shell superuser test test-docker test-docker-runsc lint fmt openapi eval investigate sandbox-image smee fe-install fe-types fe-lint fe-test fe-build
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -22,8 +22,12 @@ env: ## Create .env from .env.example if missing, and generate any missing local
 	@test -f .env || cp .env.example .env
 	@python3 -I scripts/gen_secrets.py .env
 
-up: env ## Start the dev stack (postgres, redis, api, workers, frontend on :3000)
+up: env ## Start the dev stack (postgres, redis, api, workers, sandbox-runner, frontend on :3000)
 	$(COMPOSE) up -d --build --remove-orphans
+	@$(MAKE) --no-print-directory runner-key
+
+runner-key: ## Create the dev sandbox-runner key in .runner.env (once, never printed) and restart the runner
+	@test -s .runner.env || sh scripts/dev_runner_key.sh "$(COMPOSE)"
 
 down: ## Stop the dev stack
 	$(COMPOSE) down
@@ -34,9 +38,8 @@ logs: ## Tail dev stack logs
 ps: ## Show dev stack status
 	$(COMPOSE) ps
 
-migrate: ## Apply migrations, then (re)create the sandbox worker's restricted DB role
+migrate: ## Apply migrations
 	$(COMPOSE) exec api python manage.py migrate
-	$(COMPOSE) exec api python manage.py setup_sandbox_db_role
 
 makemigrations: ## Create migrations (in the api container)
 	$(COMPOSE) exec api python manage.py makemigrations

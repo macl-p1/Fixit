@@ -516,7 +516,7 @@ def test_gen_secrets_fills_only_placeholders_and_keeps_the_file_private(tmp_path
     values = dict(line.split("=", 1) for line in env.read_text().splitlines())
     assert values["POSTGRES_PASSWORD"] == "keep-me-1234567890"
     assert len(values["DJANGO_SECRET_KEY"]) > 50
-    for key in ("REDIS_PASSWORD", "SANDBOX_DB_PASSWORD", "SANDBOX_WORKER_SECRET_KEY"):
+    for key in ("REDIS_PASSWORD",):
         assert len(values[key]) >= 24
         assert values[key] not in out.stdout  # never printed
     assert oct(env.stat().st_mode & 0o777) == "0o600"

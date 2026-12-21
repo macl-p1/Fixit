@@ -52,7 +52,6 @@ def runner_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(leases, "resume_agent", lambda _id: None)
     with override_settings(
         SHARED_WORKSPACE_DIR=str(tmp_path / "shared"),
-        SANDBOX_DISPATCH="runner",
         SANDBOX_RUNNER_CONCURRENCY=1,
         SANDBOX_LEASE_SECONDS=300,
         SANDBOX_ARCHIVE_BASE_URL="",

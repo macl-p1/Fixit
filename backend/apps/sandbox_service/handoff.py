@@ -194,10 +194,8 @@ class S3Storage:
 
 def get_storage() -> HandoffStorage:
     if settings.SANDBOX_ARCHIVE_STORAGE == "s3":
-        if settings.SANDBOX_DISPATCH != "runner" or not settings.SANDBOX_ARCHIVE_BUCKET:
-            raise ImproperlyConfigured(
-                "SANDBOX_ARCHIVE_STORAGE=s3 needs SANDBOX_DISPATCH=runner and a bucket"
-            )
+        if not settings.SANDBOX_ARCHIVE_BUCKET:
+            raise ImproperlyConfigured("SANDBOX_ARCHIVE_STORAGE=s3 needs SANDBOX_ARCHIVE_BUCKET")
         return S3Storage(
             bucket=settings.SANDBOX_ARCHIVE_BUCKET,
             prefix=settings.SANDBOX_ARCHIVE_PREFIX,

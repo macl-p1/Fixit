@@ -13,8 +13,6 @@ GENERATED = {
     "DJANGO_SECRET_KEY": lambda: secrets.token_urlsafe(50),
     "POSTGRES_PASSWORD": lambda: secrets.token_urlsafe(24),
     "REDIS_PASSWORD": lambda: secrets.token_urlsafe(24),
-    "SANDBOX_DB_PASSWORD": lambda: secrets.token_urlsafe(24),
-    "SANDBOX_WORKER_SECRET_KEY": lambda: secrets.token_urlsafe(50),
 }
 PLACEHOLDERS = {"", "change-me-dev-only", "change-me", "buildfix"}
 

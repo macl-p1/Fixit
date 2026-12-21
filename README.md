@@ -7,7 +7,7 @@ Investigates failed GitHub Actions runs on Python repositories, finds the root c
 
 ## Architecture (MVP)
 
-Django + DRF API, Celery workers (agent and sandbox queues), Redis, PostgreSQL, LangGraph agent using OpenAI, Docker sandbox for running tests, Next.js frontend. In production everything runs with Docker Compose on one EC2 instance, plus S3, ECR, CloudWatch and optionally RDS (SPEC §8).
+Django + DRF API, a Celery worker (agent queue), sandbox-runner (pulls sandbox jobs from an internal API), Redis, PostgreSQL, LangGraph agent using OpenAI, Docker sandbox for running tests, Next.js frontend. In production everything runs with Docker Compose on one EC2 instance, plus S3, ECR, CloudWatch and optionally RDS (SPEC §8).
 
 ## Local development
 
@@ -17,8 +17,9 @@ Requirements: Docker with Compose, [uv](https://docs.astral.sh/uv/), make.
 make env                  # .env from .env.example + generated local passwords and keys
                           # then set OPENAI_API_KEY and GITHUB_ALLOWED_ACCOUNTS=<your GitHub login>
 make sandbox-image        # the sandbox runner image and the sandbox egress proxy image
-make up                   # postgres, redis, api, worker, beat, sandbox-proxy, sandbox-worker, frontend
-make migrate              # migrations + the sandbox worker's restricted DB role
+make up                   # postgres, redis, api, worker, beat, sandbox-proxy, sandbox-runner, frontend;
+                          # also creates the dev runner key in .runner.env (git-ignored, 0600)
+make migrate              # migrations
 make superuser            # optional: Django admin at http://localhost:8000/admin/
 docker compose -f infra/docker-compose.yml --env-file .env exec api \
   python manage.py create_invite you@example.com   # registration is invite-only by default
@@ -84,7 +85,7 @@ To connect a repository through the API: open `/api/github/install/` while signe
 
 Each patch is checked in a throwaway Docker container: first the failing check without the patch (it must still fail), then with the patch (it must pass). A validated fix becomes a pull request on a new `buildfix/<id>-<sha>` branch against the branch that failed, and the investigation ends `completed`. BuildFix never merges. `POST /api/investigations/{id}/retry/` restarts a `failed` / `unable_to_fix` investigation.
 
-**Sandbox caveat:** the containers are locked down (non-root, read-only root, no capabilities, resource limits, no network while tests run, no credentials), but Docker alone is not a complete security boundary, and the `sandbox-worker` holds the Docker socket, which is root-equivalent on the host. Use BuildFix only on repositories you trust until the sandbox moves to a dedicated hardened host (Phase 7). `make eval` measures it on the seeded fixtures in `evals/` (dry run unless `ARGS="--yes"`).
+**Sandbox caveat:** the containers are locked down (non-root, read-only root, no capabilities, resource limits, no network while tests run, no credentials), but Docker alone is not a complete security boundary, and `sandbox-runner` holds the Docker socket, which is root-equivalent on the host (it holds no app secrets, only its runner key). Use BuildFix only on repositories you trust until the runner moves to its dedicated gVisor host (Phase 6.3 S7–S9). `make eval` measures it on the seeded fixtures in `evals/` (dry run unless `ARGS="--yes"`).
 
 ## Deployment
 

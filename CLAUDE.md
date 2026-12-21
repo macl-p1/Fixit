@@ -23,7 +23,7 @@ backend/                    Django project (uv-managed, Python 3.12)
                             schemas.py, redact.py, log_parser.py, workspace.py, tools.py,
                             patching.py, pull_requests.py (PR from a validated fix), tasks.py,
                             management/commands/investigate_run.py
-    sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
+    sandbox_service/        Docker sandbox (Phase 3): executor.py (used by sandbox-runner), commands.py,
                             install.py, tasks.py, SandboxRun model; Phase 6.3 job API: leases.py,
                             runner_auth.py, runner_views.py (/api/internal/sandbox/, runner key only),
                             result_schema.py (posted results are untrusted: strict checks),
@@ -46,7 +46,7 @@ infra/                      docker-compose.yml (dev); Phase 6: docker-compose.pr
 From the repo root; `make help` lists everything. Needs Docker, make, and `uv` on PATH.
 
 ```bash
-make up            # compose: postgres, redis, api, worker, sandbox-worker (creates .env)
+make up            # compose: postgres, redis, api, worker, beat, sandbox-runner (creates .env, .runner.env)
 make down / logs / ps
 make migrate       # migrate inside the api container
 make shell         # Django shell in the api container
@@ -54,7 +54,8 @@ make test          # backend pytest (SQLite unless DATABASE_URL is set; no netwo
 make lint          # ruff check + format check + mypy --strict
 make fmt           # ruff format + ruff check --fix
 make openapi       # regenerate backend/openapi.yaml
-make sandbox-image # build buildfix-sandbox:py3.12 (Phase 3)
+make sandbox-image # build buildfix-sandbox:py3.12 and the egress proxy image
+make runner-key    # (re)create the dev runner key in .runner.env if missing (`make up` does it)
 make test-docker   # build the image, run the Docker containment tests (-m docker)
 make test-docker-runsc  # the same tests with runner containers under gVisor (needs runsc registered)
 cd backend && uv run python -m sandbox_runner --check-config   # validate a runner environment
@@ -67,7 +68,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 ## Invariants (a change that weakens one is wrong even if tests pass)
 
-1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. During install the container is only on the `internal`, gateway-isolated sandbox network whose sole exit is the egress proxy (HTTPS CONNECT to PyPI, internal addresses refused; its address pinned via `extra_hosts`). The executor fails closed if the network isn't internal or gateway-isolated, the proxy isn't exactly one container on it or is unreachable, the network can't be proven gone from inside the container before the check, or a required runtime is missing. It never creates a network itself. Docker tests must pass under both `make test-docker` and `make test-docker-runsc`. The sandbox worker's DB role may only read sandbox runs and update their result columns (`RESULT_FIELDS`). Never relax these without an escape test and a SPEC update.
+1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `sandbox-runner` (`backend/sandbox_runner`, wrapping `apps/sandbox_service/executor.py`) talks to Docker; it pulls jobs from the internal job API, and there is no `sandbox` Celery queue. The Docker socket is root on its host: only `sandbox-runner` mounts it, never `api`, `worker` or `beat`, and the runner's environment holds only its runner key and sandbox limits (it refuses app secrets). Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. During install the container is only on the `internal`, gateway-isolated sandbox network whose sole exit is the egress proxy (HTTPS CONNECT to PyPI, internal addresses refused; its address pinned via `extra_hosts`). The executor fails closed if the network isn't internal or gateway-isolated, the proxy isn't exactly one container on it or is unreachable, the network can't be proven gone from inside the container before the check, or a required runtime is missing. It never creates a network itself. Docker tests must pass under both `make test-docker` and `make test-docker-runsc`. Results come back only through the job API: a lease-checked, strictly validated, re-redacted POST that sets `RESULT_FIELDS` and nothing else; the runner has no database access. Never relax these without an escape test and a SPEC update.
 2. **Secrets stay out:** GitHub App key, installation tokens and LLM keys never go into prompts, logs, DB rows, exceptions or sandbox containers.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.
@@ -77,7 +78,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 7. **Tenant isolation:** API querysets go through `OrgScopedMixin` / `scope_to_user`. Never fetch by a URL id without scoping.
 8. **Status changes only via `apps/investigations/status.transition()`**, which validates the edge, persists a `StatusChange`, and enforces the 3-attempt limit. Every investigation ends in `completed`, `failed` or `unable_to_fix`.
 
-9. **Who may run code in production** (Phase 6): in stage 6A only repositories the owner controls (installation-account allowlist, closed registration, private GitHub App), enforced in code. Repository code runs only on the dedicated sandbox host, which holds no GitHub/OpenAI/Django/database secrets and returns results only through the agent queue; runner containers can't reach the host, instance metadata or internal networks. Invited users' repositories (6B) only after gate B in PLAN.md. Don't loosen these without the owner's sign-off.
+9. **Who may run code in production** (Phase 6): in stage 6A only repositories the owner controls (installation-account allowlist, closed registration, private GitHub App), enforced in code. Repository code runs only on the dedicated sandbox host, which holds no GitHub/OpenAI/Django/database secrets (only its runner key) and returns results only through the job API; runner containers can't reach the host, instance metadata or internal networks. Invited users' repositories (6B) only after gate B in PLAN.md. Don't loosen these without the owner's sign-off.
    In code today: invite-only registration (`REGISTRATION_MODE`), the `GITHUB_ALLOWED_ACCOUNTS` allowlist, and the intake gate (`apps/investigations/intake.py`: pause switch, one active investigation per repository, daily per-org run cap) at every start and retry; installation tokens scoped to one repository and the needed permissions; patches limited to regular files.
 
 ## Deployment rules (Phase 6)

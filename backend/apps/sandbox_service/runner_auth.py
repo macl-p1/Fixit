@@ -12,8 +12,6 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
-from django.conf import settings
-from django.http import Http404
 from django.utils import timezone
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
@@ -81,9 +79,3 @@ class RunnerKeyAuthentication(BaseAuthentication):
 class IsRunner(BasePermission):
     def has_permission(self, request: Request, view: Any) -> bool:
         return isinstance(request.auth, SandboxRunnerKey)
-
-
-def require_runner_dispatch() -> None:
-    """The internal API exists only while runs are dispatched to sandbox-runner."""
-    if settings.SANDBOX_DISPATCH != "runner":
-        raise Http404

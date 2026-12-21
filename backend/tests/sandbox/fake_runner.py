@@ -9,7 +9,6 @@ scripted), and posts the result with its lease, exactly as the real runner will.
 from typing import Any
 from urllib.parse import urlsplit
 
-from django.test import override_settings
 from rest_framework.test import APIClient
 
 from apps.sandbox_service.archive_download import HttpResponse, download_archive
@@ -98,7 +97,6 @@ class ApiRunnerSandbox:
         self.runner: FakeRunner | None = None
 
     def submit(self, investigation_id: int, run_number: int, attempt: int) -> None:
-        with override_settings(SANDBOX_DISPATCH="runner"):
-            if self.runner is None:
-                self.runner = FakeRunner(self.executor)
-            self.runner.drain()
+        if self.runner is None:
+            self.runner = FakeRunner(self.executor)
+        self.runner.drain()

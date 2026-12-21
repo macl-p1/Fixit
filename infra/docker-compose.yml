@@ -11,9 +11,14 @@ x-backend: &backend
     DJANGO_SETTINGS_MODULE: config.settings.dev
     DATABASE_URL: postgres://buildfix:${POSTGRES_PASSWORD:?run make env}@postgres:5432/buildfix
     REDIS_URL: redis://:${REDIS_PASSWORD:?run make env}@redis:6379/0
+    # Workspace archives: written by the agent worker, served to sandbox-runner by the api
+    # through short-lived signed URLs (Phase 6.3).
+    SHARED_WORKSPACE_DIR: /workspaces
+    SANDBOX_ARCHIVE_BASE_URL: http://api:8000
   volumes:
     - ../backend:/app
     - /app/.venv               # keep the host's .venv out of the container
+    - workspaces:/workspaces
   depends_on:
     postgres:
       condition: service_healthy
@@ -22,7 +27,7 @@ x-backend: &backend
 
 networks:
   default: {}
-  # Sandbox containers (started by sandbox-worker) join only this network, and only while
+  # Sandbox containers (started by sandbox-runner) join only this network, and only while
   # dependencies install. `internal`: no route to other networks, instance metadata or the
   # internet. Its one other member is sandbox-proxy (CONNECT to PyPI only).
   sandbox:
@@ -30,7 +35,7 @@ networks:
     internal: true
     # Isolated gateway: the host gets no address on this network, so services listening on
     # the host aren't reachable from sandbox containers (`internal` alone doesn't stop that).
-    # The sandbox worker refuses to run without it.
+    # The executor refuses to run without it.
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
       com.docker.network.bridge.gateway_mode_ipv6: isolated
@@ -94,15 +99,6 @@ services:
   worker:
     <<: *backend
     command: celery -A config worker -Q agent -l info --concurrency 2
-    environment:
-      DJANGO_SETTINGS_MODULE: config.settings.dev
-      DATABASE_URL: postgres://buildfix:${POSTGRES_PASSWORD:?run make env}@postgres:5432/buildfix
-      REDIS_URL: redis://:${REDIS_PASSWORD:?run make env}@redis:6379/0
-      SHARED_WORKSPACE_DIR: /workspaces
-    volumes:
-      - ../backend:/app
-      - /app/.venv
-      - workspaces:/workspaces   # hands patched workspaces to the sandbox worker
 
   beat:
     <<: *backend
@@ -125,25 +121,30 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
-  # The only service with the Docker socket (SPEC §3.6). The socket is root-equivalent access
-  # to the host, so this service gets NO app credentials: no .env file, no OpenAI or GitHub
-  # key, its own Django secret key, and a database role that can only read sandbox runs and
-  # update their result columns (`make migrate` creates it). It runs as uid 10001 with just
-  # the socket's group. Until the sandbox has a dedicated hardened host, run only trusted
-  # repositories (GITHUB_ALLOWED_ACCOUNTS).
-  sandbox-worker:
-    <<: *backend
-    command: celery -A config worker -Q sandbox -l info --concurrency 1
-    env_file: []
+  # sandbox-runner (Phase 6.3): pulls sandbox jobs from the api's internal job API and runs
+  # them with the Docker executor. The only service with the Docker socket, which is
+  # root-equivalent access to the host, so it gets NO app credentials: no .env, no database,
+  # Redis, OpenAI or GitHub settings, and not the backend template. Its one secret is its runner
+  # key, in .runner.env (`make runner-key`, run by `make up`); it refuses to start if anything
+  # else secret is in its environment. In production it runs on its own host under gVisor; until
+  # then, run only trusted repositories (GITHUB_ALLOWED_ACCOUNTS).
+  sandbox-runner:
+    build:
+      context: ../backend
+      args:
+        UV_GROUPS: ""
+    command: ["python", "-m", "sandbox_runner"]
+    env_file:
+      - path: ../.runner.env
+        required: false        # missing until `make runner-key`; the runner exits until then
     user: "10001:10001"
     group_add:
       - "${DOCKER_GID:-999}"
     environment:
-      DJANGO_SETTINGS_MODULE: config.settings.dev
-      DJANGO_SECRET_KEY: ${SANDBOX_WORKER_SECRET_KEY:?run make env}
-      DATABASE_URL: postgres://buildfix_sandbox:${SANDBOX_DB_PASSWORD:?run make env}@postgres:5432/buildfix
-      REDIS_URL: redis://:${REDIS_PASSWORD:?run make env}@redis:6379/0
-      SHARED_WORKSPACE_DIR: /workspaces
+      DJANGO_SETTINGS_MODULE: sandbox_runner.settings
+      BUILDFIX_API_URL: http://api:8000
+      BUILDFIX_RUNNER_ALLOW_HTTP: "1"   # dev only: the api is on the compose network
+      BUILDFIX_RUNNER_CONCURRENCY: "1"
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-buildfix-sandbox:py3.12}
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runc}
       SANDBOX_REQUIRED_RUNTIME: ${SANDBOX_REQUIRED_RUNTIME:-}
@@ -159,13 +160,11 @@ services:
     volumes:
       - ../backend:/app
       - /app/.venv
-      - workspaces:/workspaces
       - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      api:
+        condition: service_started
       sandbox-proxy:
         condition: service_started
 

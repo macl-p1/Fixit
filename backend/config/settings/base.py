@@ -205,9 +205,6 @@ SANDBOX_NETWORK = env("SANDBOX_NETWORK", default="buildfix-sandbox")
 SANDBOX_PROXY = env("SANDBOX_PROXY", default="sandbox-proxy:3128")
 # e.g. "runsc" (gVisor): refuse every run unless this runtime is configured and registered.
 SANDBOX_REQUIRED_RUNTIME = env("SANDBOX_REQUIRED_RUNTIME", default="")
-# The sandbox worker's own least-privilege DB role (`manage.py setup_sandbox_db_role`).
-SANDBOX_DB_USER = env("SANDBOX_DB_USER", default="buildfix_sandbox")
-SANDBOX_DB_PASSWORD = env("SANDBOX_DB_PASSWORD", default="")
 SANDBOX_CPUS = env.float("SANDBOX_CPUS", default=2.0)
 SANDBOX_MEMORY = env("SANDBOX_MEMORY", default="2g")
 SANDBOX_PIDS = env.int("SANDBOX_PIDS", default=256)
@@ -216,17 +213,12 @@ SANDBOX_DEPS_SIZE = env("SANDBOX_DEPS_SIZE", default="2g")
 SANDBOX_INSTALL_TIMEOUT = env.int("SANDBOX_INSTALL_TIMEOUT", default=240)
 SANDBOX_TEST_TIMEOUT = env.int("SANDBOX_TEST_TIMEOUT", default=180)
 SHARED_WORKSPACE_DIR = env("SHARED_WORKSPACE_DIR", default="/tmp/buildfix-workspaces")  # noqa: S108
-# Phase 6.3 job API: how sandbox runs reach a sandbox host. "celery" = the sandbox worker on
-# the `sandbox` queue (today); "runner" = sandbox-runner pulls them from /api/internal/sandbox/
-# (the internal API answers 404 until this is "runner").
-SANDBOX_DISPATCH = env("SANDBOX_DISPATCH", default="celery")
-if SANDBOX_DISPATCH not in ("celery", "runner"):
-    raise ImproperlyConfigured("SANDBOX_DISPATCH must be 'celery' or 'runner'")
+# Phase 6.3 job API: sandbox-runner pulls runs from /api/internal/sandbox/ with a runner key.
 SANDBOX_RUNNER_CONCURRENCY = env.int("SANDBOX_RUNNER_CONCURRENCY", default=1)  # leases per key
 SANDBOX_LEASE_SECONDS = env.int("SANDBOX_LEASE_SECONDS", default=300)  # renewed by heartbeats
-# Workspace archives for sandbox-runner (Phase 6.3 S3). "local" = SHARED_WORKSPACE_DIR, served by
-# the app through signed URLs (dev); "s3" = a versioned bucket, presigned GETs pinned to the
-# object version (needs SANDBOX_DISPATCH=runner: the Celery sandbox worker reads local files).
+# Workspace archives for sandbox-runner. "local" = SHARED_WORKSPACE_DIR, served by the app
+# through signed URLs (dev); "s3" = a versioned bucket, presigned GETs pinned to the object
+# version.
 SANDBOX_ARCHIVE_STORAGE = env("SANDBOX_ARCHIVE_STORAGE", default="local")
 SANDBOX_ARCHIVE_URL_SECONDS = env.int("SANDBOX_ARCHIVE_URL_SECONDS", default=600)
 SANDBOX_ARCHIVE_BASE_URL = env("SANDBOX_ARCHIVE_BASE_URL", default="")  # "" = the claim's host
@@ -236,10 +228,8 @@ SANDBOX_ARCHIVE_KMS_KEY_ID = env("SANDBOX_ARCHIVE_KMS_KEY_ID", default="")
 SANDBOX_ARCHIVE_REGION = env("SANDBOX_ARCHIVE_REGION", default="")
 if SANDBOX_ARCHIVE_STORAGE not in ("local", "s3"):
     raise ImproperlyConfigured("SANDBOX_ARCHIVE_STORAGE must be 'local' or 's3'")
-if SANDBOX_ARCHIVE_STORAGE == "s3" and (SANDBOX_DISPATCH != "runner" or not SANDBOX_ARCHIVE_BUCKET):
-    raise ImproperlyConfigured(
-        "SANDBOX_ARCHIVE_STORAGE=s3 needs SANDBOX_DISPATCH=runner and a bucket"
-    )
+if SANDBOX_ARCHIVE_STORAGE == "s3" and not SANDBOX_ARCHIVE_BUCKET:
+    raise ImproperlyConfigured("SANDBOX_ARCHIVE_STORAGE=s3 needs SANDBOX_ARCHIVE_BUCKET")
 if not 60 <= SANDBOX_ARCHIVE_URL_SECONDS <= 600:
     raise ImproperlyConfigured("SANDBOX_ARCHIVE_URL_SECONDS must be between 60 and 600")
 STUCK_INVESTIGATION_MINUTES = env.int("STUCK_INVESTIGATION_MINUTES", default=30)

@@ -53,6 +53,12 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     runner = Runner(config, RunnerApi(config.api_url, config.key), executor)
     runner.sweep()
+    logging.getLogger("sandbox_runner").info(
+        "ready: api %s, concurrency %d, runtime %s",
+        config.api_url,
+        config.concurrency,
+        executor.limits.runtime,
+    )
     stop = threading.Event()
 
     def _stop(signum: int, frame: Any) -> None:

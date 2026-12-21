@@ -1,8 +1,10 @@
-"""Hand-off between the agent worker and the sandbox worker, and running queued checks.
+"""Workspace archives and sandbox results (SPEC §3.6).
 
-The agent worker writes a tar of the (patched) workspace into SHARED_WORKSPACE_DIR, a volume
-shared with the sandbox worker. The sandbox worker reads it, runs the check in a fresh
-container, saves the result as a SandboxRun, and deletes the tar. No credentials cross over.
+The agent worker writes a tar of the (patched) workspace (``write_archive``: local folder, or
+S3 in production) and queues SandboxRun rows. sandbox-runner claims them through the job API
+(``leases.py``), downloads the archive through a signed URL, runs the check and posts the
+result, which ``_save`` stores. ``execute_pending_runs`` runs queued checks in-process; only
+tests and ``make eval --sandbox`` use it (InlineSandbox). No credentials cross over.
 """
 
 import contextlib
@@ -151,12 +153,3 @@ def baseline_failures(investigation_id: int, run_number: int) -> list[str] | Non
     if baseline is None or not baseline.install_ok or baseline.timed_out or baseline.exit_code != 1:
         return None
     return baseline.failing_node_ids()
-
-
-def mark_unrun_as_error(investigation_id: int, run_number: int, attempt: int, error: str) -> None:
-    SandboxRun.objects.filter(
-        investigation_id=investigation_id,
-        run_number=run_number,
-        attempt_number=attempt,
-        status__in=[RunStatus.QUEUED, RunStatus.RUNNING],
-    ).update(status=RunStatus.ERROR, error=redact(error)[:500], finished_at=timezone.now())

@@ -1,8 +1,8 @@
 """Celery application.
 
-Two queues (SPEC §3.1):
-- ``agent``: LangGraph investigations, GitHub API, LLM calls.
-- ``sandbox``: the only workers allowed to talk to the Docker daemon.
+One queue, ``agent`` (SPEC §3.1): LangGraph investigations, GitHub API, LLM calls, and the
+bookkeeping for sandbox runs. Sandbox jobs themselves don't use Celery: sandbox-runner pulls
+them from the internal job API (Phase 6.3).
 """
 
 import os
@@ -15,10 +15,9 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")
 app = Celery("buildfix")
 app.config_from_object("django.conf:settings", namespace="CELERY")
 
-app.conf.task_queues = (Queue("agent"), Queue("sandbox"))
+app.conf.task_queues = (Queue("agent"),)
 app.conf.task_default_queue = "agent"
 app.conf.task_routes = {
-    "sandbox.*": {"queue": "sandbox"},
     "agent.*": {"queue": "agent"},
 }
 # Reliability defaults (SPEC §12): a task is acked only after it finishes,
@@ -32,6 +31,10 @@ app.conf.beat_schedule = {
     "reap-stuck-investigations": {
         "task": "agent.reap_stuck_investigations",
         "schedule": 300.0,  # every 5 minutes
+    },
+    "release-expired-sandbox-leases": {
+        "task": "agent.release_expired_sandbox_leases",
+        "schedule": 60.0,
     },
 }
 
