@@ -6,6 +6,7 @@ export const INSTALL_ERRORS: Record<string, string> = {
   verify_failed: "BuildFix couldn't verify the installation with GitHub. Try again in a moment.",
   no_access: "Your GitHub account can't access that installation.",
   linked_elsewhere: "This installation is already linked to another BuildFix organization.",
+  account_not_allowed: "This GitHub account isn't on the BuildFix private-beta allowlist.",
 };
 
 export function installError(code: string | null): string | null {

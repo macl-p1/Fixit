@@ -33,6 +33,12 @@ _HOST_SUFFIXES = (
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _LINK_NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 
+# Least-privilege token scopes (M1): every call gets a token for one repository with only the
+# permissions it needs. Reading logs, runs and code never holds write access.
+READ = {"actions": "read", "contents": "read", "metadata": "read"}
+WRITE = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+LIST = {"metadata": "read"}
+
 DEFAULT_MAX_LOG_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_TARBALL_BYTES = 100 * 1024 * 1024
 
@@ -56,6 +62,7 @@ class InstallationInfo:
     id: int
     account_login: str
     account_type: str
+    account_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +107,17 @@ class Job:
     conclusion: str | None
 
 
+def _installation_info(body: dict[str, Any]) -> InstallationInfo:
+    account = body.get("account") or {}
+    raw_id = account.get("id")
+    return InstallationInfo(
+        int(body["id"]),
+        str(account.get("login", "")),
+        str(account.get("type", "")),
+        raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None,
+    )
+
+
 def host_allowed(url: str) -> bool:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
@@ -130,7 +148,9 @@ class GitHubAppAuth:
         self.app_id = app_id
         self._private_key = private_key
         self._http = http
-        self._tokens: dict[int, tuple[str, float]] = {}
+        self._tokens: dict[
+            tuple[int, tuple[str, tuple[tuple[str, str], ...]]], tuple[str, float]
+        ] = {}
         self._lock = threading.Lock()
 
     def app_jwt(self) -> str:
@@ -138,20 +158,37 @@ class GitHubAppAuth:
         claims = {"iat": now - 60, "exp": now + 540, "iss": self.app_id}
         return jwt.encode(claims, self._private_key, algorithm="RS256")
 
-    def installation_token(self, installation_id: int) -> str:
+    def installation_token(
+        self,
+        installation_id: int,
+        *,
+        repository: str | None = None,
+        permissions: dict[str, str] | None = None,
+    ) -> str:
+        """A token for one installation, narrowed (least privilege) to one repository and to
+        the given permissions when they are passed. Cached per scope until 10 minutes before
+        it expires."""
+        scope = (repository or "", tuple(sorted((permissions or {}).items())))
+        key = (int(installation_id), scope)
         with self._lock:
-            cached = self._tokens.get(installation_id)
+            cached = self._tokens.get(key)
             if cached and cached[1] - time.time() > 600:
                 return cached[0]
+            payload: dict[str, Any] = {}
+            if repository:
+                payload["repositories"] = [repository]
+            if permissions:
+                payload["permissions"] = dict(permissions)
             response = self._http.post(
-                f"{API}/app/installations/{installation_id}/access_tokens",
+                f"{API}/app/installations/{int(installation_id)}/access_tokens",
                 headers=_headers(self.app_jwt()),
+                json=payload or None,
                 timeout=30,
             )
             _raise_for_status(response, "creating installation token")
             body = response.json()
             expires = datetime.fromisoformat(body["expires_at"].replace("Z", "+00:00")).timestamp()
-            self._tokens[installation_id] = (body["token"], expires)
+            self._tokens[key] = (body["token"], expires)
             return str(body["token"])
 
 
@@ -201,13 +238,12 @@ class GitHubClient:
 
     def get_repo_installation(self, full_name: str) -> InstallationInfo:
         body = self._get_json(f"/repos/{_check_repo(full_name)}/installation", self.auth.app_jwt())
-        account = body.get("account") or {}
-        return InstallationInfo(
-            int(body["id"]), str(account.get("login", "")), str(account.get("type", ""))
-        )
+        return _installation_info(body)
 
     def get_repository(self, installation_id: int, full_name: str) -> RepositoryInfo:
-        body = self._get_json(f"/repos/{_check_repo(full_name)}", self._token(installation_id))
+        body = self._get_json(
+            f"/repos/{_check_repo(full_name)}", self._repo_token(installation_id, full_name, READ)
+        )
         return RepositoryInfo(
             int(body["id"]), str(body["name"]), str(body["full_name"]), str(body["default_branch"])
         )
@@ -215,7 +251,7 @@ class GitHubClient:
     def get_workflow_run(self, installation_id: int, full_name: str, run_id: int) -> WorkflowRun:
         body = self._get_json(
             f"/repos/{_check_repo(full_name)}/actions/runs/{int(run_id)}",
-            self._token(installation_id),
+            self._repo_token(installation_id, full_name, READ),
         )
         repo_id = (body.get("repository") or {}).get("id")
         head_repo_id = (body.get("head_repository") or {}).get("id")
@@ -234,7 +270,7 @@ class GitHubClient:
         )
 
     def list_failed_jobs(self, installation_id: int, full_name: str, run_id: int) -> list[Job]:
-        token = self._token(installation_id)
+        token = self._repo_token(installation_id, full_name, READ)
         url: str | None = (
             f"{API}/repos/{_check_repo(full_name)}/actions/runs/{int(run_id)}/jobs"
             "?filter=latest&per_page=100"
@@ -256,15 +292,12 @@ class GitHubClient:
 
     def get_installation(self, installation_id: int) -> InstallationInfo:
         body = self._get_json(f"/app/installations/{int(installation_id)}", self.auth.app_jwt())
-        account = body.get("account") or {}
-        return InstallationInfo(
-            int(body["id"]), str(account.get("login", "")), str(account.get("type", ""))
-        )
+        return _installation_info(body)
 
     def list_installation_repositories(self, installation_id: int) -> list[RepositoryInfo]:
         items = self._paginate(
             f"{API}/installation/repositories?per_page=100",
-            self._token(installation_id),
+            self.auth.installation_token(installation_id, permissions=LIST),
             "repositories",
         )
         return [
@@ -312,7 +345,7 @@ class GitHubClient:
     def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo:
         body = self._get_json(
             f"/repos/{_check_repo(full_name)}/git/commits/{_check_sha(sha)}",
-            self._token(installation_id),
+            self._repo_token(installation_id, full_name, READ),
         )
         return CommitInfo(
             str(body["sha"]),
@@ -325,7 +358,7 @@ class GitHubClient:
     ) -> str:
         body = self._post_json(
             f"{API}/repos/{_check_repo(full_name)}/git/trees",
-            self._token(installation_id),
+            self._repo_token(installation_id, full_name, WRITE),
             {"base_tree": base_tree, "tree": entries},
         )
         return str(body["sha"])
@@ -335,7 +368,7 @@ class GitHubClient:
     ) -> str:
         body = self._post_json(
             f"{API}/repos/{_check_repo(full_name)}/git/commits",
-            self._token(installation_id),
+            self._repo_token(installation_id, full_name, WRITE),
             {"message": message, "tree": tree, "parents": parents},
         )
         return str(body["sha"])
@@ -346,7 +379,7 @@ class GitHubClient:
         try:
             self._post_json(
                 f"{API}/repos/{_check_repo(full_name)}/git/refs",
-                self._token(installation_id),
+                self._repo_token(installation_id, full_name, WRITE),
                 {"ref": f"refs/heads/{branch}", "sha": sha},
             )
         except GitHubError as exc:
@@ -359,7 +392,7 @@ class GitHubClient:
         try:
             body = self._get_json(
                 f"/repos/{_check_repo(full_name)}/git/ref/heads/{branch}",
-                self._token(installation_id),
+                self._repo_token(installation_id, full_name, WRITE),
             )
         except GitHubNotFound:
             return None
@@ -371,7 +404,7 @@ class GitHubClient:
         _check_bot_branch(head)
         data = self._post_json(
             f"{API}/repos/{_check_repo(full_name)}/pulls",
-            self._token(installation_id),
+            self._repo_token(installation_id, full_name, WRITE),
             {
                 "title": title,
                 "head": head,
@@ -387,7 +420,7 @@ class GitHubClient:
         owner = _check_repo(full_name).split("/")[0]
         response = self._request(
             f"{API}/repos/{full_name}/pulls?head={owner}:{branch}&state=open&per_page=5",
-            self._token(installation_id),
+            self._repo_token(installation_id, full_name, WRITE),
         )
         _raise_for_status(response, "listing pull requests")
         pulls = response.json()
@@ -400,7 +433,7 @@ class GitHubClient:
     def download_job_log(self, installation_id: int, full_name: str, job_id: int) -> str:
         url = f"{API}/repos/{_check_repo(full_name)}/actions/jobs/{int(job_id)}/logs"
         data, truncated = self._download(
-            url, self._token(installation_id), self.max_log_bytes, keep="tail"
+            url, self._repo_token(installation_id, full_name, READ), self.max_log_bytes, keep="tail"
         )
         text = data.decode("utf-8", errors="replace")
         if truncated:
@@ -412,14 +445,20 @@ class GitHubClient:
             raise ValueError(f"invalid commit SHA: {sha!r}")
         url = f"{API}/repos/{_check_repo(full_name)}/tarball/{sha}"
         data, _ = self._download(
-            url, self._token(installation_id), self.max_tarball_bytes, keep="error"
+            url,
+            self._repo_token(installation_id, full_name, READ),
+            self.max_tarball_bytes,
+            keep="error",
         )
         return data
 
     # -- internals ----------------------------------------------------------------------------
 
-    def _token(self, installation_id: int) -> str:
-        return self.auth.installation_token(installation_id)
+    def _repo_token(self, installation_id: int, full_name: str, permissions: dict[str, str]) -> str:
+        name = _check_repo(full_name).split("/", 1)[1]
+        return self.auth.installation_token(
+            installation_id, repository=name, permissions=permissions
+        )
 
     def _request(self, url: str, token: str | None) -> httpx.Response:
         if not host_allowed(url):

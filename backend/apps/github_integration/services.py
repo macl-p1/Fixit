@@ -20,6 +20,7 @@ from apps.organizations.models import Organization
 from apps.organizations.services import is_org_admin
 from apps.repositories.models import Repository
 
+from .allowlist import account_allowed, installation_allowed
 from .client import GitHubError
 from .factory import get_github_client
 from .models import GitHubInstallation
@@ -114,6 +115,12 @@ def complete_install(
             "Your GitHub account cannot access this installation.", 403, code="no_access"
         )
     info = gh.get_installation(installation_id)
+    if not account_allowed(info.account_login, info.account_id):
+        raise InstallError(
+            "This GitHub account isn't on the private-beta allowlist.",
+            403,
+            code="account_not_allowed",
+        )
 
     with transaction.atomic():
         existing = GitHubInstallation.objects.select_for_update().filter(
@@ -128,18 +135,32 @@ def complete_install(
                     code="linked_elsewhere",
                 )
             current.account_login, current.account_type = info.account_login, info.account_type
+            current.account_id = info.account_id
             current.suspended_at = None
-            current.save(update_fields=["account_login", "account_type", "suspended_at"])
+            current.save(
+                update_fields=["account_login", "account_type", "account_id", "suspended_at"]
+            )
             return current
         return GitHubInstallation.objects.create(
             organization_id=org_id,
             installation_id=installation_id,
             account_login=info.account_login,
             account_type=info.account_type,
+            account_id=info.account_id,
+        )
+
+
+def _require_allowed(installation: GitHubInstallation) -> None:
+    if not installation_allowed(installation):
+        raise InstallError(
+            "This GitHub account isn't on the private-beta allowlist.",
+            403,
+            code="account_not_allowed",
         )
 
 
 def available_repositories(installation: GitHubInstallation) -> list[dict[str, Any]]:
+    _require_allowed(installation)
     repos = github().list_installation_repositories(installation.installation_id)
     connected = set(
         Repository.objects.filter(
@@ -168,6 +189,7 @@ def connect_repository(
         raise InstallError("Only owners and admins can connect repositories.", 403)
     if installation.suspended_at is not None:
         raise InstallError("This installation is suspended on GitHub.", 409)
+    _require_allowed(installation)
     repos = github().list_installation_repositories(installation.installation_id)
     info = next((r for r in repos if r.id == github_repository_id), None)
     if info is None:

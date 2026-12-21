@@ -17,6 +17,8 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const router = useRouter();
   const params = useSearchParams();
   const next = safeNext(params.get("next"));
+  // Private beta: the one-time token from an invitation link (/register?invite=...).
+  const invite = params.get("invite") ?? undefined;
   const login = useLogin();
   const register = useRegister();
   const pending = login.isPending || register.isPending;
@@ -43,6 +45,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
           password,
           first_name: firstName.trim(),
           last_name: lastName.trim(),
+          ...(invite ? { invite } : {}),
         });
       router.replace(isLogin ? next : "/");
     } catch (error) {

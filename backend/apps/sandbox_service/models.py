@@ -15,6 +15,27 @@ class RunStatus(models.TextChoices):
     ERROR = "error", "Sandbox error"
 
 
+# The only columns the sandbox worker writes (its DB role may update nothing else, see
+# management/commands/setup_sandbox_db_role.py).
+RESULT_FIELDS = (
+    "status",
+    "started_at",
+    "image",
+    "phase",
+    "install_ok",
+    "exit_code",
+    "timed_out",
+    "output_tail",
+    "junit",
+    "report_status",
+    "test_results",
+    "rerun_results",
+    "error",
+    "duration_ms",
+    "finished_at",
+)
+
+
 class SandboxRun(models.Model):
     """One check run in the sandbox (SPEC §3.6, §5.1). Output is redacted."""
 

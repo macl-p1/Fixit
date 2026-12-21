@@ -92,6 +92,22 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Who may create an account: open | invite (single-use invitations) | closed.
+REGISTRATION_MODE = env("REGISTRATION_MODE", default="invite")
+
+# Failed logins per email before that email is locked out for the window (any client IP).
+LOGIN_FAILURE_LIMIT = env.int("LOGIN_FAILURE_LIMIT", default=10)
+LOGIN_FAILURE_WINDOW = env.int("LOGIN_FAILURE_WINDOW", default=15 * 60)
+
+# Client IP for rate limits (apps/core/client_ip.py). X-Forwarded-For is used only when the
+# direct peer is in TRUSTED_PROXY_NETWORKS, and then the entry TRUSTED_PROXY_COUNT from the
+# right (the address the outermost trusted proxy saw). 0 = always the socket address.
+TRUSTED_PROXY_COUNT = env.int("TRUSTED_PROXY_COUNT", default=0)
+TRUSTED_PROXY_NETWORKS: list[str] = env.list("TRUSTED_PROXY_NETWORKS", default=[])
+
+# Django admin: off unless enabled (prod keeps it off; see config/urls.py).
+ADMIN_ENABLED = env.bool("DJANGO_ADMIN_ENABLED", default=False)
+
 # Session-cookie auth for a same-site frontend (SPEC D8).
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
@@ -112,7 +128,7 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
+    "DEFAULT_THROTTLE_CLASSES": ["apps.core.throttling.ScopedRateThrottle"],
     "DEFAULT_THROTTLE_RATES": {
         "auth": env("AUTH_THROTTLE_RATE", default="10/min"),
         "retry": env("RETRY_THROTTLE_RATE", default="20/hour"),
@@ -162,6 +178,10 @@ BUILDFIX_MAX_PATCH_ATTEMPTS = env.int("BUILDFIX_MAX_PATCH_ATTEMPTS", default=3)
 BUILDFIX_MIN_CONFIDENCE = env.float("BUILDFIX_MIN_CONFIDENCE", default=0.5)
 BUILDFIX_LLM_REASONING_EFFORT = env("BUILDFIX_LLM_REASONING_EFFORT", default="medium")
 
+# Spend and safety gate (apps/investigations/intake.py)
+BUILDFIX_INTAKE_PAUSED = env.bool("BUILDFIX_INTAKE_PAUSED", default=False)
+BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY = env.int("BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY", default=20)
+
 # Agent runtime (PLAN Phase 2)
 AGENT_MAX_TOOL_CALLS = env.int("AGENT_MAX_TOOL_CALLS", default=15)
 AGENT_MAX_LOG_BYTES = env.int("AGENT_MAX_LOG_BYTES", default=5 * 1024 * 1024)
@@ -174,6 +194,14 @@ AGENT_WORKSPACE_DIR = env("AGENT_WORKSPACE_DIR", default="") or None
 SANDBOX_IMAGE = env("SANDBOX_IMAGE", default="buildfix-sandbox:py3.12")
 SANDBOX_RUNTIME = env("SANDBOX_RUNTIME", default="runc")
 SANDBOX_NETWORK = env("SANDBOX_NETWORK", default="buildfix-sandbox")
+# The sandbox network must be a Docker `internal` network; its only way out is this proxy
+# (sandbox-images/egress-proxy: HTTPS CONNECT to PyPI only). Missing or wrong = run refused.
+SANDBOX_PROXY = env("SANDBOX_PROXY", default="sandbox-proxy:3128")
+# e.g. "runsc" (gVisor): refuse every run unless this runtime is configured and registered.
+SANDBOX_REQUIRED_RUNTIME = env("SANDBOX_REQUIRED_RUNTIME", default="")
+# The sandbox worker's own least-privilege DB role (`manage.py setup_sandbox_db_role`).
+SANDBOX_DB_USER = env("SANDBOX_DB_USER", default="buildfix_sandbox")
+SANDBOX_DB_PASSWORD = env("SANDBOX_DB_PASSWORD", default="")
 SANDBOX_CPUS = env.float("SANDBOX_CPUS", default=2.0)
 SANDBOX_MEMORY = env("SANDBOX_MEMORY", default="2g")
 SANDBOX_PIDS = env.int("SANDBOX_PIDS", default=256)
@@ -193,6 +221,8 @@ GITHUB_WEBHOOK_SECRET = env("GITHUB_WEBHOOK_SECRET", default="")
 GITHUB_CLIENT_ID = env("GITHUB_CLIENT_ID", default="")
 GITHUB_CLIENT_SECRET = env("GITHUB_CLIENT_SECRET", default="")
 GITHUB_INSTALL_STATE_MAX_AGE = env.int("GITHUB_INSTALL_STATE_MAX_AGE", default=3600)
+# Private beta: GitHub accounts (logins or numeric ids) BuildFix may act for. Empty = none.
+GITHUB_ALLOWED_ACCOUNTS: list[str] = env.list("GITHUB_ALLOWED_ACCOUNTS", default=[])
 WEBHOOK_MAX_BYTES = env.int("WEBHOOK_MAX_BYTES", default=5 * 1024 * 1024)
 
 LOGGING = {

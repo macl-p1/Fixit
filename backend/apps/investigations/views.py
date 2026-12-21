@@ -1,6 +1,6 @@
 from typing import Any
 
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from drf_spectacular.utils import (
     OpenApiParameter,
     extend_schema,
@@ -13,11 +13,13 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
-from rest_framework.throttling import BaseThrottle, ScopedRateThrottle
+from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
+from apps.core.throttling import ScopedRateThrottle
 from apps.organizations.scoping import OrgScopedReadOnlyViewSet, int_param
 
+from .intake import IntakeRefused, check_intake
 from .models import Investigation, InvestigationStatus
 from .serializers import (
     InvestigationDetailSerializer,
@@ -72,13 +74,27 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
             return [ScopedRateThrottle()]
         return super().get_throttles()
 
-    @extend_schema(request=None, responses={202: InvestigationDetailSerializer, 409: dict})
+    @extend_schema(
+        request=None,
+        responses={202: InvestigationDetailSerializer, 403: dict, 409: dict, 429: dict, 503: dict},
+    )
     @action(detail=True, methods=["post"])
     def retry(self, request: Request, pk: str | None = None) -> Response:
         """Start the investigation over (only from failed / unable_to_fix)."""
         investigation = self.get_object()
         try:
-            reset_for_retry(investigation, reason=f"Manual retry by {request.user}")
+            with transaction.atomic():
+                # Same gate as a new investigation: pause, allowlist, one active run per
+                # repository and the daily cap, with the organization row locked.
+                check_intake(investigation.repository, retrying=investigation.pk)
+                reset_for_retry(investigation, reason=f"Manual retry by {request.user}")
+        except IntakeRefused as exc:
+            return Response({"detail": str(exc), "code": exc.code}, status=exc.status)
+        except IntegrityError:  # another investigation became active in the meantime
+            return Response(
+                {"detail": "BuildFix is already working on another failure in this repository."},
+                status=status.HTTP_409_CONFLICT,
+            )
         except (InvalidTransition, StaleStatus) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         from apps.agent_service.tasks import run_investigation

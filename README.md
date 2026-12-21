@@ -14,14 +14,19 @@ Django + DRF API, Celery workers (agent and sandbox queues), Redis, PostgreSQL, 
 Requirements: Docker with Compose, [uv](https://docs.astral.sh/uv/), make.
 
 ```bash
-cp .env.example .env      # set OPENAI_API_KEY when you reach Phase 2
-make sandbox-image        # the runner image for sandbox containers
-make up                   # postgres, redis, api, worker, beat, sandbox-worker, frontend
-make migrate
+make env                  # .env from .env.example + generated local passwords and keys
+                          # then set OPENAI_API_KEY and GITHUB_ALLOWED_ACCOUNTS=<your GitHub login>
+make sandbox-image        # the sandbox runner image and the sandbox egress proxy image
+make up                   # postgres, redis, api, worker, beat, sandbox-proxy, sandbox-worker, frontend
+make migrate              # migrations + the sandbox worker's restricted DB role
 make superuser            # optional: Django admin at http://localhost:8000/admin/
+docker compose -f infra/docker-compose.yml --env-file .env exec api \
+  python manage.py create_invite you@example.com   # registration is invite-only by default
 curl localhost:8000/api/health/
 # Web UI: http://localhost:3000 (Next.js; proxies /api/* to Django, so one origin)
 ```
+
+Postgres and Redis aren't published on the host, and the API and UI listen on 127.0.0.1 only. Sandbox containers install dependencies on an internal network whose only exit is `sandbox-proxy` (HTTPS to PyPI only). Pause all new investigations and retries with `manage.py intake pause --reason "..."` (`intake resume` to undo).
 
 Backend checks without Docker:
 
@@ -83,4 +88,11 @@ Each patch is checked in a throwaway Docker container: first the failing check w
 
 ## Deployment
 
-AWS EC2 + Docker Compose: added in Phase 6.
+Not deployed yet. Phase 6 (planned in [PLAN.md](PLAN.md), see SPEC §8) runs BuildFix on AWS:
+- an ALB with ACM and WAF in front of an app host (Docker Compose: API, web, agent worker);
+- a **separate sandbox host** that runs repository code under gVisor and holds no application secrets;
+- RDS PostgreSQL and ElastiCache;
+- Secrets Manager, ECR, CloudWatch alarms, GuardDuty, AWS Backup and budgets;
+- deploys from GitHub Actions through OIDC, with automatic rollback.
+
+It ships in two stages: owner-only production first, then a small invited private beta after a security gate.

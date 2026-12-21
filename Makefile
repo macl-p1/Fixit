@@ -18,8 +18,9 @@ FE_RUN := docker run --rm -u $(UID):$(GID) -e HOME=/tmp -e npm_config_cache=/tmp
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-env: ## Create .env from .env.example if missing
+env: ## Create .env from .env.example if missing, and generate any missing local secrets
 	@test -f .env || cp .env.example .env
+	@python3 -I scripts/gen_secrets.py .env
 
 up: env ## Start the dev stack (postgres, redis, api, workers, frontend on :3000)
 	$(COMPOSE) up -d --build --remove-orphans
@@ -33,8 +34,9 @@ logs: ## Tail dev stack logs
 ps: ## Show dev stack status
 	$(COMPOSE) ps
 
-migrate: ## Apply database migrations (in the api container)
+migrate: ## Apply migrations, then (re)create the sandbox worker's restricted DB role
 	$(COMPOSE) exec api python manage.py migrate
+	$(COMPOSE) exec api python manage.py setup_sandbox_db_role
 
 makemigrations: ## Create migrations (in the api container)
 	$(COMPOSE) exec api python manage.py makemigrations
@@ -50,8 +52,11 @@ test: ## Run backend tests (no network; SQLite unless DATABASE_URL is set)
 
 SANDBOX_IMAGE ?= buildfix-sandbox:py3.12
 
-sandbox-image: ## Build the sandbox runner image (buildfix-sandbox:py3.12)
+PROXY_IMAGE ?= buildfix-egress-proxy:latest
+
+sandbox-image: ## Build the sandbox runner image and the sandbox egress proxy image
 	docker build -t $(SANDBOX_IMAGE) sandbox-images/python3.12
+	docker build -t $(PROXY_IMAGE) sandbox-images/egress-proxy
 
 test-docker: sandbox-image ## Run Docker sandbox integration and escape tests
 	$(BACKEND) $(UV) pytest -m docker -v

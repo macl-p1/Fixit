@@ -467,7 +467,8 @@ export interface components {
             workflow_name: string;
             branch: string;
             commit_sha: string;
-            status?: components["schemas"]["InvestigationStatusEnum"];
+            /** @default pending */
+            status: components["schemas"]["InvestigationStatusEnum"];
             status_reason?: string;
             error_type?: string;
             /** Format: double */
@@ -501,7 +502,8 @@ export interface components {
             workflow_name: string;
             branch: string;
             commit_sha: string;
-            status?: components["schemas"]["InvestigationStatusEnum"];
+            /** @default pending */
+            status: components["schemas"]["InvestigationStatusEnum"];
             status_reason?: string;
             error_type?: string;
             /** Format: double */
@@ -667,6 +669,8 @@ export interface components {
             password: string;
             first_name?: string;
             last_name?: string;
+            /** @description Invitation token (required while registration is invite-only). */
+            invite?: string;
         };
         Repository: {
             readonly id: number;
@@ -812,6 +816,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["User"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
@@ -1165,7 +1179,37 @@ export interface operations {
                     "application/json": components["schemas"]["InvestigationDetail"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

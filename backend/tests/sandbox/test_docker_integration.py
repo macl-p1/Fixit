@@ -4,6 +4,7 @@ These prove the restrictions in SPEC §3.6 hold for the configured limits. They 
 the sandbox safe for arbitrary untrusted repositories (no gVisor or dedicated host yet).
 """
 
+import contextlib
 import io
 import tarfile
 import time
@@ -27,22 +28,62 @@ LIMITS = SandboxLimits(
     deps_size="256m",
     install_timeout=120,
     test_timeout=60,
+    proxy="buildfix-test-proxy:3128",
 )
+PROXY_IMAGE = "buildfix-egress-proxy:latest"
+EGRESS = "buildfix-sandbox-test-egress"
 VENV = [["python", "-m", "venv", "--system-site-packages", "/deps/venv"]]
+
+
+def _remove(client, *, containers=(), networks=()):  # type: ignore[no-untyped-def]
+    for name in containers:
+        with contextlib.suppress(Exception):  # not there
+            client.containers.get(name).remove(force=True)
+    for name in networks:
+        for net in client.networks.list(names=[name]):
+            if net.name == name:
+                net.remove()
 
 
 @pytest.fixture(scope="module")
 def docker_client():  # type: ignore[no-untyped-def]
+    """Docker plus the same topology the compose stack builds: an internal sandbox network
+    whose only other member is the egress proxy, which also sits on an egress network."""
     docker = pytest.importorskip("docker")
     try:
         client = docker.from_env()
         client.ping()
         client.images.get(IMAGE)
+        client.images.get(PROXY_IMAGE)
     except Exception as exc:  # noqa: BLE001
         pytest.skip(
-            f"Docker or {IMAGE} not available ({type(exc).__name__}); run `make sandbox-image`"
+            f"Docker, {IMAGE} or {PROXY_IMAGE} not available ({type(exc).__name__}); "
+            "run `make sandbox-image`"
         )
-    return client
+    _remove(client, containers=["buildfix-test-proxy"], networks=[LIMITS.network, EGRESS])
+    internal = client.networks.create(
+        LIMITS.network, driver="bridge", internal=True, labels={"buildfix.sandbox": "test"}
+    )
+    client.networks.create(EGRESS, driver="bridge", labels={"buildfix.sandbox": "test"})
+    proxy = client.containers.run(
+        PROXY_IMAGE,
+        name="buildfix-test-proxy",
+        detach=True,
+        network=EGRESS,
+        read_only=True,
+        cap_drop=["ALL"],
+        security_opt=["no-new-privileges"],
+        user="65534:65534",
+        labels={"buildfix.sandbox": "test"},
+    )
+    internal.connect(proxy)
+    deadline = time.monotonic() + 20
+    while b"listening" not in proxy.logs() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    try:
+        yield client
+    finally:
+        _remove(client, containers=["buildfix-test-proxy"], networks=[LIMITS.network, EGRESS])
 
 
 def repo(files: dict[str, str]) -> bytes:
@@ -265,3 +306,160 @@ def test_real_per_test_results_and_isolated_rerun(docker_client) -> None:  # typ
     assert [(t["node_id"], t["outcome"]) for t in rerun["results"]] == [
         ("tests/test_mix.py::test_new[2]", "failed")
     ]
+
+
+# -- network boundary of the install phase (the step that runs the repo's build code) -------
+
+PROBE = r"""
+import json, socket, sys
+targets = json.loads(sys.argv[1])
+out = {"tcp": {}, "dns": {}, "proxy": {}}
+for host, port in targets["tcp"]:
+    s = socket.socket(); s.settimeout(2)
+    try:
+        s.connect((host, port)); out["tcp"][f"{host}:{port}"] = "OPEN"
+    except Exception as e:
+        out["tcp"][f"{host}:{port}"] = type(e).__name__
+    finally:
+        s.close()
+for name in targets["dns"]:
+    try:
+        out["dns"][name] = socket.gethostbyname(name)
+    except Exception as e:
+        out["dns"][name] = "FAIL"
+phost, pport = targets["proxy_addr"]
+for line in targets["proxy"]:
+    s = socket.create_connection((phost, pport), timeout=10)
+    s.settimeout(20)
+    s.sendall((line + "\r\nHost: x\r\n\r\n").encode())
+    try:
+        out["proxy"][line] = s.recv(64).split(b"\r\n")[0].decode()
+    except Exception as e:
+        out["proxy"][line] = type(e).__name__
+    s.close()
+print(json.dumps(out))
+"""
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("0.0.0.0", 0))  # noqa: S104 - the canary must be published on every interface
+        return int(s.getsockname()[1])
+
+
+def _gateway(client, name: str) -> str:  # type: ignore[no-untyped-def]
+    net = client.networks.get(name)
+    return str(net.attrs["IPAM"]["Config"][0]["Gateway"])
+
+
+def test_install_phase_reaches_only_the_proxy_and_the_proxy_only_pypi(docker_client) -> None:  # type: ignore[no-untyped-def]
+    """From an install-phase sandbox container (same options and network the executor uses):
+    the host's published ports, other networks' gateways and containers, instance metadata,
+    private ranges, the internet and DNS are all unreachable; the proxy refuses everything
+    but CONNECT to PyPI on 443."""
+    import json
+    import socket
+
+    from apps.sandbox_service.executor import container_options, install_environment
+
+    client = docker_client
+    port = _free_port()
+    canary = client.containers.run(
+        IMAGE,
+        ["python", "-m", "http.server", "8000"],
+        detach=True,
+        ports={"8000/tcp": ("0.0.0.0", port)},  # noqa: S104 - like the old dev Postgres/Redis
+        labels={"buildfix.sandbox": "test"},
+    )
+    sandbox = None
+    try:
+        deadline = time.monotonic() + 15
+        while True:  # sanity: the canary really is reachable from the host
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        canary.reload()
+        canary_ip = canary.attrs["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
+        sandbox = client.containers.create(
+            **container_options(LIMITS, {"buildfix.job": "net-probe-" + str(time.time_ns())})
+        )
+        sandbox.start()
+        targets = {
+            "tcp": [
+                [_gateway(client, LIMITS.network), port],  # the host, via this network
+                [_gateway(client, EGRESS), port],
+                [_gateway(client, "bridge"), port],  # docker0
+                [canary_ip, 8000],  # another container
+                ["169.254.169.254", 80],  # instance metadata
+                ["10.0.0.1", 80],
+                ["192.168.1.1", 80],
+                ["8.8.8.8", 53],
+                ["1.1.1.1", 443],
+            ],
+            "dns": ["pypi.org", "example.com", "postgres", "redis", "host.docker.internal"],
+            "proxy_addr": ["buildfix-test-proxy", 3128],
+            "proxy": [
+                "CONNECT example.com:443 HTTP/1.1",
+                "CONNECT pypi.org:80 HTTP/1.1",
+                "CONNECT 169.254.169.254:80 HTTP/1.1",
+                f"CONNECT {canary_ip}:8000 HTTP/1.1",
+                "CONNECT localhost:3128 HTTP/1.1",
+                "CONNECT redis:6379 HTTP/1.1",
+                "GET http://pypi.org/simple/ HTTP/1.1",
+                "CONNECT pypi.org:443 HTTP/1.1",
+            ],
+        }
+        code, raw = sandbox.exec_run(
+            ["python", "-I", "-c", PROBE, json.dumps(targets)],
+            user="10001:10001",
+            environment=install_environment(LIMITS.proxy),
+        )
+        assert code == 0, raw
+        out = json.loads(raw.decode().strip().splitlines()[-1])
+    finally:
+        for c in (sandbox, canary):
+            if c is not None:
+                c.remove(force=True)
+
+    assert not [t for t, r in out["tcp"].items() if r == "OPEN"], out["tcp"]
+    assert set(out["dns"].values()) == {"FAIL"}, out["dns"]
+    proxy = out["proxy"]
+    assert proxy["GET http://pypi.org/simple/ HTTP/1.1"].startswith("HTTP/1.1 405")
+    for line, status in proxy.items():
+        if line.startswith("CONNECT") and line != "CONNECT pypi.org:443 HTTP/1.1":
+            assert status.startswith("HTTP/1.1 403"), (line, status)
+    # Allowed: 200 with internet, 502 when the test machine is offline; never refused.
+    assert proxy["CONNECT pypi.org:443 HTTP/1.1"].split(" ")[1] in {"200", "502"}, proxy
+
+
+def test_refuses_a_network_that_is_not_internal(docker_client) -> None:  # type: ignore[no-untyped-def]
+    name = "buildfix-sandbox-test-open"
+    _remove(docker_client, networks=[name])
+    docker_client.networks.create(name, driver="bridge", labels={"buildfix.sandbox": "test"})
+    try:
+        result = run(
+            docker_client,
+            {"test_a.py": "def test_a():\n    pass\n"},
+            limits=replace(LIMITS, network=name),
+        )
+    finally:
+        _remove(docker_client, networks=[name])
+    assert result.phase == "setup" and "not an internal network" in result.error
+
+
+def test_refuses_to_install_without_the_proxy(docker_client) -> None:  # type: ignore[no-untyped-def]
+    install = [*VENV, ["/deps/venv/bin/pip", "install", "--no-input", "-r", "requirements.txt"]]
+    result = run(
+        docker_client,
+        {"requirements.txt": "six==1.16.0\n"},
+        install=install,
+        limits=replace(LIMITS, proxy="no-such-proxy:3128"),
+    )
+    assert result.phase == "setup" and "egress proxy" in result.error
+    assert result.install_ok is False

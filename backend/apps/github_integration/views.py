@@ -131,6 +131,8 @@ class InstallationViewSet(OrgScopedReadOnlyViewSet[GitHubInstallation]):
         installation = self.get_object()
         try:
             data = services.available_repositories(installation)
+        except services.InstallError as exc:
+            return _error(exc)
         except GitHubError as exc:
             raise NotFound(f"GitHub could not list repositories: {exc}") from exc
         return Response(AvailableRepositorySerializer(data, many=True).data)  # type: ignore[arg-type]

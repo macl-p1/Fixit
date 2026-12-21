@@ -94,6 +94,10 @@ class FakeNetwork:
     def __init__(self, client: "FakeClient", name: str) -> None:
         self.client, self.name = client, name
 
+    @property
+    def attrs(self) -> dict[str, Any]:
+        return {"Name": self.name, "Internal": self.name in self.client.networks.internal}
+
     def disconnect(self, container: FakeContainer, force: bool = False) -> None:
         self.client.events.append(f"disconnect {self.name}")
         if not self.client.keep_network:
@@ -103,7 +107,9 @@ class FakeNetwork:
 class FakeNetworks:
     def __init__(self, client: "FakeClient") -> None:
         self.client = client
-        self.existing: set[str] = set()
+        # The compose stack creates the sandbox network as an internal network.
+        self.existing: set[str] = {"buildfix-sandbox"}
+        self.internal: set[str] = {"buildfix-sandbox"}
 
     def list(self, names: list[str] | None = None) -> list[FakeNetwork]:
         return [FakeNetwork(self.client, n) for n in (names or []) if n in self.existing]
@@ -168,3 +174,7 @@ class FakeClient:
         self.containers = FakeContainers(self)
         self.networks = FakeNetworks(self)
         self.api = FakeAPI(self)
+        self.runtimes: dict[str, Any] = {"runc": {}}
+
+    def info(self) -> dict[str, Any]:
+        return {"Runtimes": dict(self.runtimes)}

@@ -55,6 +55,13 @@ class Investigation(models.Model):
             models.UniqueConstraint(
                 fields=("repository", "workflow_run_id"), name="unique_investigation_per_run"
             ),
+            # At most one investigation per repository is in progress (spend and sandbox
+            # fairness). Enforced by the database, so concurrent starts and retries can't race.
+            models.UniqueConstraint(
+                fields=("repository",),
+                condition=~models.Q(status__in=("completed", "failed", "unable_to_fix")),
+                name="one_active_investigation_per_repository",
+            ),
         )
         indexes = (models.Index(fields=("status",)), models.Index(fields=("created_at",)))
 
@@ -165,3 +172,16 @@ class AgentExecution(models.Model):
 
     def __str__(self) -> str:
         return f"{self.node_name} ({self.status})"
+
+
+class IntakeSwitch(models.Model):
+    """The global pause switch (a single row, pk=1). While paused, no investigation starts or
+    retries. ``manage.py intake pause|resume`` flips it; BUILDFIX_INTAKE_PAUSED=true in the
+    environment pauses regardless of this row."""
+
+    paused = models.BooleanField(default=False)
+    reason = models.CharField(max_length=200, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return "paused" if self.paused else "running"

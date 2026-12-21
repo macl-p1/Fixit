@@ -103,17 +103,21 @@ The baseline runs with the first attempt that reaches the sandbox (normally atte
 
 File checks cover only the tests' own files and fixtures: a change to shared production code can still affect them indirectly (the fingerprint check catches a changed failure, not every effect). The PR says so: "The PR does not modify the remaining failing tests or their associated fixtures. Changes to shared production code may still affect them." Lint and type checks (ruff, flake8, mypy) have no per-test report and keep the exit-code rule.
 
-Implementation (Phase 3): one fresh container per run, created with the Docker SDK by the sandbox worker. The patched workspace arrives as a tarball on a volume shared with the agent worker and is copied into a size-capped tmpfs (`/work`). Dependencies go into a venv on another size-capped tmpfs (`/deps`) while the container is on the sandbox network; the network is then disconnected before the check runs. Each phase runs under `timeout`, with an outer watchdog. The sandbox worker creates the `buildfix-sandbox` bridge network on the host daemon if it's missing (Compose doesn't manage it, because the daemon, not Compose, creates sandbox containers). The runner image is flattened so containers inherit no environment variables from the base image.
+Implementation (Phase 3): one fresh container per run, created with the Docker SDK by the sandbox worker. The patched workspace arrives as a tarball on a volume shared with the agent worker and is copied into a size-capped tmpfs (`/work`). Dependencies go into a venv on another size-capped tmpfs (`/deps`) while the container is on the sandbox network; the network is then disconnected before the check runs. Each phase runs under `timeout`, with an outer watchdog. The runner image is flattened so containers inherit no environment variables from the base image.
+
+**Install-phase network (security hardening, 2026-12-21).** `buildfix-sandbox` is a Docker `internal` network created by Compose: no route to the host (published ports included), other Docker networks, instance metadata, private ranges, the internet, or external DNS (verified by the `docker` escape test from an install-phase container). Its only other member is `sandbox-proxy` (`sandbox-images/egress-proxy`), which also sits on a separate egress network and forwards only HTTPS `CONNECT` to `pypi.org` / `files.pythonhosted.org` on 443. It refuses plain HTTP, IP literals (including short forms like `127.1`), other ports and hosts; it resolves the name once and refuses if *any* answer is non-global (private, loopback, link-local/metadata, CGNAT, NAT64, 6to4, mapped IPv4…), then connects to that validated address, so DNS rebinding can't redirect it. Pip gets `HTTPS_PROXY` and `PIP_INDEX_URL` only during install; TLS is end to end. The executor fails closed: it refuses to run if the network is missing or not `internal` (it never creates one), if `SANDBOX_PROXY` is unset, if the proxy can't be reached from inside the container before a `pip` step, or if `SANDBOX_REQUIRED_RUNTIME` (e.g. `runsc`) isn't the configured, registered runtime. Requirements files that pull from git or other indexes don't install.
+
+**Sandbox worker privileges.** The sandbox worker holds the Docker socket, so it gets no app secrets (no `.env`, its own Django secret key) and its own PostgreSQL role (`manage.py setup_sandbox_db_role`, run by `make migrate`): `SELECT` on sandbox runs and `UPDATE` of their result columns only (`RESULT_FIELDS`); not the command, archive or investigation columns, no other table, no inserts, deletes or DDL.
 
 Requirements:
 - Runs in throwaway Docker containers, separate from the Django app. Only the sandbox worker talks to Docker.
 - No application secrets, GitHub keys/tokens or LLM keys inside the sandbox.
 - Non-root user, `--cap-drop=ALL`, `no-new-privileges`, no privileged containers, no host-sensitive mounts (only the temp workspace).
 - CPU, memory, PID, disk and wall-clock limits.
-- Restricted network: dependency install only; the container is disconnected from all networks before tests run. (An egress allowlist proxy is postponed in the MVP.)
+- Restricted network: dependency install only, through the PyPI-only egress proxy on an internal network; the container is disconnected from all networks before tests run.
 - Disk limit: `/work`, `/deps` and `/tmp` are size-capped tmpfs mounts on a read-only root filesystem.
 - Workspaces are deleted afterwards.
-- Docker alone is not a complete security boundary. Before accepting arbitrary public repositories, move the sandbox to a dedicated host and add stronger isolation (e.g. gVisor).
+- Docker alone is not a complete security boundary. In production (Phase 6) the sandbox runs on a **dedicated host with no application secrets**, under gVisor, with metadata, internal networks and (before the beta) non-PyPI egress blocked; see §8. Per-job microVMs and a Docker socket proxy are Phase 7.
 - **The Docker socket is root-equivalent access to its host.** Only the sandbox worker mounts it; the API and agent worker never do. Treat the sandbox worker's host as privileged. Until execution moves to a dedicated hardened host, run only repositories you trust (your own, or a demo repo).
 
 ### 3.7 Pull requests
@@ -257,15 +261,20 @@ any non-final status → failed   (unhandled error)
 - A periodic task (Celery beat, every 5 min) marks investigations with no status change for 30 minutes, and no sandbox job still running, as `failed`. Nothing silently disappears.
 - A manual retry is the only way out of a final status: `failed`/`unable_to_fix` → `pending`, recorded as a `StatusChange`.
 
-## 8. Deployment (MVP)
+## 8. Deployment (AWS, Phase 6)
 
-One EC2 instance running Docker Compose:
+Plan and task details: PLAN.md, Phase 6. Two stages: **6A** owner-only production, then **6B** a small invited private beta behind a security gate.
 
-- Services: `api` (Django + gunicorn), `frontend` (Next.js), `worker` (Celery: agent), `sandbox-worker` (Celery: sandbox, the only service with the Docker socket), `redis`, and `postgres` (or Amazon RDS when budget allows).
-- Caddy (or nginx) on the instance for HTTPS with Let's Encrypt.
-- S3 for investigation logs and artifacts; ECR for images; CloudWatch for logs (awslogs driver) and basic alarms; IAM instance role with least privilege; secrets in SSM Parameter Store (SecureString).
+- **Edge:** Route 53 + ACM certificate + Application Load Balancer (HTTPS, HTTP→HTTPS redirect, health checks) with AWS WAF (managed rules, rate limits on the webhook and auth endpoints). `/api/*` and `/admin/` go to `api`, everything else to `web`.
+- **App host:** EC2 running Docker Compose (`infra/docker-compose.prod.yml`): `api` (Django + gunicorn), `web` (Next.js production build), `worker` (Celery `agent` queue), `beat` (single instance). Inbound only from the ALB; no SSH (SSM Session Manager).
+- **Sandbox host:** a separate EC2 host (`infra/docker-compose.sandbox.yml`) running only `sandbox-worker` (Celery `sandbox` queue), Docker with gVisor (`runsc`), and runner containers. It holds **no** GitHub, OpenAI, Django or database secrets, only its Redis credentials. Workspaces arrive through an S3 hand-off bucket (1-day expiry), and results go back as messages on the `agent` queue, which the agent validates against the queued `SandboxRun`. No inbound traffic; IMDSv2 with hop limit 1; `DOCKER-USER` rules block the host, the VPC, private ranges and metadata; install-phase egress goes through a PyPI allowlist proxy (required before the beta).
+- **Data:** RDS PostgreSQL 16 (encrypted, PITR, deletion protection, TLS only; separate migrate/app/read-only roles) and ElastiCache, Redis-compatible (TLS + AUTH, encrypted), both in private subnets. Investigation logs and sandbox output stay in PostgreSQL (redacted, size-capped). S3 holds hand-off tarballs, exports and ALB access logs.
+- **Secrets:** Secrets Manager (with RDS rotation) and SSM Parameter Store, encrypted with a customer KMS key, rendered per service on each host. CI reaches AWS only through GitHub OIDC.
+- **Operations:** ECR (scan on push), CloudWatch Logs/metrics/alarms → SNS, CloudTrail, GuardDuty, AWS Backup, AWS Budgets. Deploys are GitHub Actions → SSM Run Command, with an RDS snapshot before migrations and automatic rollback to the previous image tag.
+- **Who can run code:** in 6A only repositories the owner controls (installation-account allowlist, closed registration, private App). In 6B invited users' repositories, only after gate B (dedicated sandbox host with gVisor and egress allowlist, tenant-isolation audit, security review).
+- **Infrastructure as code:** CloudFormation in `infra/aws/` (decision D2 in PLAN.md).
 
-**Postponed:** ECS/Fargate, ALB, Multi-AZ, Auto Scaling, ElastiCache, NAT Gateway, egress proxy, X-Ray, advanced OpenTelemetry, Kubernetes, microservices.
+**Postponed (Phase 7 or later):** Kubernetes, ECS/Fargate, Auto Scaling, Multi-AZ application hosts, per-job microVMs, Docker socket proxy, X-Ray/OpenTelemetry, microservices.
 
 ## 9. Security requirements
 - Verify GitHub webhook signatures (HMAC-SHA256, constant-time).
@@ -277,6 +286,11 @@ One EC2 instance running Docker Compose:
 - Outbound HTTP from workers goes only to allowlisted hosts (GitHub API, codeload, GitHub's log-storage redirect hosts, OpenAI). Downloads have size caps.
 - Sandbox restrictions (§3.6). PRs only from validated patches; never merge.
 - Loop guard: ignore failed runs on `buildfix/*` branches, runs triggered by our bot, and runs from forks.
+- **Private beta gate.** Registration is invite-only by default (`REGISTRATION_MODE`; single-use, email-bound, hashed invitations from `manage.py create_invite`). BuildFix acts only for GitHub accounts in `GITHUB_ALLOWED_ACCOUNTS` (logins or ids; empty = none), checked at install callback, repository listing/connect, webhook, investigation start, retry and agent start.
+- **Spend gate** (`apps/investigations/intake.py`): a global pause (`BUILDFIX_INTAKE_PAUSED` or `manage.py intake pause`), one in-progress investigation per repository (also a partial unique constraint), and `BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY` runs (new investigations + retries, rolling 24 h). Checked with the organization row locked at creation and retry; a paused or disallowed queued investigation fails before any model call.
+- **Least-privilege GitHub tokens:** each call uses an installation token narrowed to its one repository and the permissions it needs (read: actions/contents/metadata; PR step: contents + pull_requests write; repository listing: metadata only).
+- **Auth hardening:** rate limits key on a trusted client IP (`X-Forwarded-For` only from `TRUSTED_PROXY_NETWORKS`, `TRUSTED_PROXY_COUNT` hops; Next.js passes a client-sent header through unchanged, so it's never trusted on its own); per-email login lockout after `LOGIN_FAILURE_LIMIT` failures from any IP. The Django admin is off unless `DJANGO_ADMIN_ENABLED` (off in production). Production settings refuse to load with a weak secret key, `*` hosts, open registration, a `*` allowlist, a non-gVisor sandbox runtime, or proxy hops without proxy networks.
+- **Patches** may only add, change or delete regular non-executable files: no symlinks, submodules, executable files or mode changes.
 
 ## 10. Non-functional requirements
 - **Reliability:** idempotent webhooks; Celery `acks_late` with safe retries; agent failures recorded; LangGraph checkpoints so runs survive restarts.
@@ -293,8 +307,8 @@ One EC2 instance running Docker Compose:
 | 3 | Validation | Docker sandbox, patch application, pytest, retry logic |
 | 4 | GitHub integration | Install flow, repo connection, webhooks, PR creation (log retrieval lands in Phase 2) |
 | 5 | Frontend | Next.js dashboard, repositories, investigation detail, status polling |
-| 6 | Deployment | Docker Compose on EC2, RDS, S3, ECR, IAM, CloudWatch |
-| 7 | Hardening | Sandbox security, rate limiting, failure handling, demo repo, docs |
+| 6 | Deployment + production readiness (AWS) | 6A: ALB/ACM/WAF, RDS, ElastiCache, app host + dedicated sandbox host (gVisor, S3 hand-off, no secrets), Secrets Manager/KMS, CloudWatch/GuardDuty/Budgets, OIDC CI/CD with rollback, backups + restore drills, tenant-isolation audit, automated E2E. 6B: private beta behind a security gate |
+| 7 | Hardening and scale | Per-job microVMs, Docker socket proxy, Multi-AZ and more hosts, signed sandbox results, self-service sign-up |
 
 ## 12. Acceptance criteria
 1. A user can register and log in.

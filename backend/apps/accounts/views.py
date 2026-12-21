@@ -3,12 +3,14 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated
+from rest_framework.exceptions import NotAuthenticated, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import lockout
+from .invitations import RegistrationRefused, registration_mode
 from .models import User
 from .serializers import LoginSerializer, RegisterSerializer, UserSerializer
 from .services import register_user
@@ -47,9 +49,14 @@ class RegisterView(APIView):
 
     @extend_schema(request=RegisterSerializer, responses={201: UserSerializer})
     def post(self, request: Request) -> Response:
+        if registration_mode() == "closed":
+            return Response({"detail": "Registration is closed."}, status=403)
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = register_user(**serializer.validated_data)
+        try:
+            user = register_user(**serializer.validated_data)
+        except RegistrationRefused as exc:
+            return Response({"detail": str(exc)}, status=exc.status)
         login(request._request, user, backend="django.contrib.auth.backends.ModelBackend")
         return Response(_user_payload(user), status=status.HTTP_201_CREATED)
 
@@ -60,11 +67,23 @@ class LoginView(APIView):
     permission_classes = (AllowAny,)
     throttle_scope = "auth"
 
-    @extend_schema(request=LoginSerializer, responses={200: UserSerializer})
+    @extend_schema(request=LoginSerializer, responses={200: UserSerializer, 429: dict})
     def post(self, request: Request) -> Response:
+        raw_email = request.data.get("email") if hasattr(request.data, "get") else None
+        email = str(raw_email or "")[:254]
+        if email and lockout.locked_out(email):
+            # Same answer whether or not the account exists.
+            return Response(
+                {"detail": "Too many failed attempts for this email. Try again later."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         serializer = LoginSerializer(data=request.data, context={"request": request._request})
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            if email:
+                lockout.record_failure(email)
+            raise ValidationError(serializer.errors)
         user: User = serializer.validated_data["user"]
+        lockout.clear(email)
         login(request._request, user)
         return Response(_user_payload(user))
 

@@ -17,7 +17,7 @@ from django.utils import timezone
 from apps.agent_service.redact import redact
 
 from .executor import SandboxJob, SandboxResult
-from .models import RunKind, RunStatus, SandboxRun
+from .models import RESULT_FIELDS, RunKind, RunStatus, SandboxRun
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def _save(run: SandboxRun, result: SandboxResult) -> None:
     run.duration_ms = result.duration_ms
     run.status = RunStatus.ERROR if result.phase == "setup" and result.error else RunStatus.FINISHED
     run.finished_at = timezone.now()
-    run.save()
+    run.save(update_fields=RESULT_FIELDS)
 
 
 def execute_pending_runs(

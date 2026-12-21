@@ -32,6 +32,13 @@ class RegisterSerializer(serializers.Serializer[User]):
     password = serializers.CharField(write_only=True, trim_whitespace=False)
     first_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
     last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    invite = serializers.CharField(
+        max_length=200,
+        required=False,
+        allow_blank=True,
+        write_only=True,
+        help_text="Invitation token (required while registration is invite-only).",
+    )
 
     def validate_email(self, value: str) -> str:
         email = value.strip().lower()

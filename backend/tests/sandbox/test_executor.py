@@ -2,6 +2,7 @@
 
 import io
 import tarfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ LIMITS = SandboxLimits(
     deps_size="2g",
     install_timeout=240,
     test_timeout=180,
+    proxy="sandbox-proxy:3128",
 )
 INSTALL = [
     ["python", "-m", "venv", "--system-site-packages", "/deps/venv"],
@@ -121,13 +123,86 @@ def test_happy_path_order_and_results() -> None:
     assert "junit_family=xunit1" in test_exec["cmd"]
 
 
-def test_creates_the_network_if_missing() -> None:
+def test_refuses_to_run_without_the_sandbox_network() -> None:
+    """Fail closed: a missing network is never created on the fly (an ordinary bridge network
+    would give the install step the host and the internet)."""
+    client = FakeClient()
+    client.networks.existing.clear()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "does not exist" in result.error
+    assert client.containers.created == []
+    assert not any(e.startswith("create network") for e in client.events)
+
+
+def test_refuses_a_sandbox_network_that_is_not_internal() -> None:
+    client = FakeClient()
+    client.networks.internal.clear()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "not an internal network" in result.error
+    assert client.containers.created == []
+
+
+@pytest.mark.parametrize("bad", ["", "sandbox-proxy", "http://sandbox-proxy:3128", "a b:1"])
+def test_refuses_to_run_without_a_valid_proxy_setting(bad: str) -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=replace(LIMITS, proxy=bad)).run(job())
+    assert result.phase == "setup" and "egress proxy" in result.error
+    assert client.containers.created == []
+
+
+def test_refuses_to_install_when_the_proxy_is_unreachable() -> None:
+    def handler(cmd: list[str]) -> tuple[int, bytes]:
+        if cmd[:3] == ["python", "-I", "-c"]:
+            return 1, b"ConnectionRefusedError\n"
+        return 0, b""
+
+    client = FakeClient(handler)
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert result.phase == "setup" and "egress proxy" in result.error
+    assert result.install_ok is False
+    assert not any("pip" in e for e in client.events)  # nothing was installed
+    assert client.containers.created[0].removed
+
+
+def test_proxy_probe_targets_the_configured_proxy_and_install_uses_it() -> None:
     client = FakeClient()
     DockerExecutor(client=client, limits=LIMITS).run(job())
-    assert "create network buildfix-sandbox" in client.events
-    client.events.clear()
-    DockerExecutor(client=client, limits=LIMITS).run(job())
-    assert "create network buildfix-sandbox" not in client.events
+    execs = list(client.api.execs.values())
+    probe = next(e for e in execs if e["cmd"][4:7] == ["python", "-I", "-c"])
+    assert probe["cmd"][-2:] == ["sandbox-proxy", "3128"]
+    pip = next(e for e in execs if "pip" in e["cmd"][4])
+    env = pip["kwargs"]["environment"]
+    assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == "http://sandbox-proxy:3128"
+    assert env["PIP_INDEX_URL"] == "https://pypi.org/simple"
+    test = next(e for e in execs if "pytest" in e["cmd"])
+    assert "HTTPS_PROXY" not in test["kwargs"]["environment"]  # the check runs offline
+
+
+def test_no_proxy_probe_when_nothing_is_downloaded() -> None:
+    client = FakeClient()
+    venv_only = [["python", "-m", "venv", "--system-site-packages", "/deps/venv"]]
+    result = DockerExecutor(client=client, limits=LIMITS).run(job(install=venv_only))
+    assert result.install_ok
+    assert not any(e["cmd"][4:7] == ["python", "-I", "-c"] for e in client.api.execs.values())
+
+
+def test_required_runtime_must_be_configured() -> None:
+    client = FakeClient()
+    limits = replace(LIMITS, runtime="runc", required_runtime="runsc")
+    result = DockerExecutor(client=client, limits=limits).run(job())
+    assert result.phase == "setup" and "'runsc' required" in result.error
+    assert client.containers.created == []
+
+
+def test_required_runtime_must_be_registered_with_docker() -> None:
+    client = FakeClient()
+    limits = replace(LIMITS, runtime="runsc", required_runtime="runsc")
+    result = DockerExecutor(client=client, limits=limits).run(job())
+    assert result.phase == "setup" and "no 'runsc' runtime registered" in result.error
+    client.runtimes["runsc"] = {}
+    ok = DockerExecutor(client=client, limits=limits).run(job())
+    assert ok.error == "" and ok.install_ok
+    assert client.containers.created[-1].options["runtime"] == "runsc"
 
 
 def test_failing_tests_report_exit_code_and_output() -> None:
@@ -234,15 +309,14 @@ def test_missing_or_bad_junit_is_tolerated(junit: str | None) -> None:
 
 
 def test_network_check_needs_an_exact_name_match() -> None:
-    """Docker's name filter matches partial names (found in the live check)."""
+    # Docker's name filter matches partial names: a similarly named network doesn't count.
     client = FakeClient()
-    client.networks.existing.add("buildfix-sandbox-test")
+    client.networks.existing = {"buildfix-sandbox-test"}
+    client.networks.internal = {"buildfix-sandbox-test"}
     original = client.networks.list
-    client.networks.list = lambda names=None: [  # type: ignore[method-assign]
-        n for n in (original(names=["buildfix-sandbox-test"])) if names and names[0] in n.name
-    ]
-    DockerExecutor(client=client, limits=LIMITS).run(job())
-    assert "create network buildfix-sandbox" in client.events
+    client.networks.list = lambda names=None: original(names=["buildfix-sandbox-test"])  # type: ignore[method-assign]
+    result = DockerExecutor(client=client, limits=LIMITS).run(job())
+    assert "does not exist" in result.error
 
 
 SAMPLES = Path(__file__).parent / "junit"

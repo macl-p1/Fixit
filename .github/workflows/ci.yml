@@ -53,4 +53,5 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - run: docker build -t buildfix-sandbox:py3.12 ../sandbox-images/python3.12
+      - run: docker build -t buildfix-egress-proxy:latest ../sandbox-images/egress-proxy
       - run: uv run pytest -m docker -v

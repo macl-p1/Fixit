@@ -1,4 +1,4 @@
-# Development stack. Run via `make up` from the repo root.
+# Development stack. Run via `make up` from the repo root (it generates the secrets below).
 name: buildfix
 
 x-backend: &backend
@@ -9,8 +9,8 @@ x-backend: &backend
   env_file: ../.env
   environment:
     DJANGO_SETTINGS_MODULE: config.settings.dev
-    DATABASE_URL: postgres://buildfix:buildfix@postgres:5432/buildfix
-    REDIS_URL: redis://redis:6379/0
+    DATABASE_URL: postgres://buildfix:${POSTGRES_PASSWORD:?run make env}@postgres:5432/buildfix
+    REDIS_URL: redis://:${REDIS_PASSWORD:?run make env}@redis:6379/0
   volumes:
     - ../backend:/app
     - /app/.venv               # keep the host's .venv out of the container
@@ -20,23 +20,43 @@ x-backend: &backend
     redis:
       condition: service_healthy
 
+networks:
+  default: {}
+  # Sandbox containers (started by sandbox-worker) join only this network, and only while
+  # dependencies install. `internal`: no route to the host, other networks, instance metadata
+  # or the internet. Its one other member is sandbox-proxy (CONNECT to PyPI only).
+  sandbox:
+    name: buildfix-sandbox
+    internal: true
+    labels:
+      buildfix.sandbox: "1"
+  # The proxy's way out. Nothing else is attached to it.
+  sandbox-egress:
+    name: buildfix-sandbox-egress
+    labels:
+      buildfix.sandbox: "1"
+
 services:
+  # Not published on the host: only the compose network reaches it.
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: buildfix
-      POSTGRES_PASSWORD: buildfix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run make env}
       POSTGRES_DB: buildfix
-    ports: ["5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U buildfix"]
       interval: 3s
       retries: 20
 
+  # Password-protected and not published on the host.
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?run make env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?run make env}
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -45,7 +65,7 @@ services:
   api:
     <<: *backend
     command: python manage.py runserver 0.0.0.0:8000
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]   # localhost only (the frontend proxy and `make smee`)
 
   # Next.js dev server. The browser talks only to this origin; /api/* is proxied to Django.
   # No secrets: its only setting is where the API is.
@@ -62,7 +82,7 @@ services:
       NEXT_TELEMETRY_DISABLED: "1"
     volumes:
       - ../frontend:/app
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     depends_on: [api]
 
   worker:
@@ -70,8 +90,8 @@ services:
     command: celery -A config worker -Q agent -l info --concurrency 2
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.dev
-      DATABASE_URL: postgres://buildfix:buildfix@postgres:5432/buildfix
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgres://buildfix:${POSTGRES_PASSWORD:?run make env}@postgres:5432/buildfix
+      REDIS_URL: redis://:${REDIS_PASSWORD:?run make env}@redis:6379/0
       SHARED_WORKSPACE_DIR: /workspaces
     volumes:
       - ../backend:/app
@@ -82,10 +102,29 @@ services:
     <<: *backend
     command: celery -A config beat -l info --schedule /tmp/celerybeat-schedule
 
+  # The sandbox network's only way out: HTTPS CONNECT to pypi.org / files.pythonhosted.org on
+  # 443, resolved here and refused if any address is internal (sandbox-images/egress-proxy).
+  sandbox-proxy:
+    build: ../sandbox-images/egress-proxy
+    image: buildfix-egress-proxy:latest
+    networks:
+      sandbox:
+        aliases: [sandbox-proxy]
+      sandbox-egress: {}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65534:65534"
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+
   # The only service with the Docker socket (SPEC §3.6). The socket is root-equivalent access
-  # to the host, so this service gets NO credentials: no .env file, only the settings below
-  # (no OpenAI key, no GitHub App key). It runs as uid 10001 with just the socket's group.
-  # Until the sandbox has a dedicated hardened host (Phase 7), run only trusted repositories.
+  # to the host, so this service gets NO app credentials: no .env file, no OpenAI or GitHub
+  # key, its own Django secret key, and a database role that can only read sandbox runs and
+  # update their result columns (`make migrate` creates it). It runs as uid 10001 with just
+  # the socket's group. Until the sandbox has a dedicated hardened host, run only trusted
+  # repositories (GITHUB_ALLOWED_ACCOUNTS).
   sandbox-worker:
     <<: *backend
     command: celery -A config worker -Q sandbox -l info --concurrency 1
@@ -95,13 +134,15 @@ services:
       - "${DOCKER_GID:-999}"
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.dev
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
-      DATABASE_URL: postgres://buildfix:buildfix@postgres:5432/buildfix
-      REDIS_URL: redis://redis:6379/0
+      DJANGO_SECRET_KEY: ${SANDBOX_WORKER_SECRET_KEY:?run make env}
+      DATABASE_URL: postgres://buildfix_sandbox:${SANDBOX_DB_PASSWORD:?run make env}@postgres:5432/buildfix
+      REDIS_URL: redis://:${REDIS_PASSWORD:?run make env}@redis:6379/0
       SHARED_WORKSPACE_DIR: /workspaces
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-buildfix-sandbox:py3.12}
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runc}
-      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-buildfix-sandbox}
+      SANDBOX_REQUIRED_RUNTIME: ${SANDBOX_REQUIRED_RUNTIME:-}
+      SANDBOX_NETWORK: buildfix-sandbox
+      SANDBOX_PROXY: sandbox-proxy:3128
       SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
       SANDBOX_MEMORY: ${SANDBOX_MEMORY:-2g}
       SANDBOX_PIDS: ${SANDBOX_PIDS:-256}
@@ -114,8 +155,13 @@ services:
       - /app/.venv
       - workspaces:/workspaces
       - /var/run/docker.sock:/var/run/docker.sock
-
-  # frontend: added in Phase 5.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      sandbox-proxy:
+        condition: service_started
 
 volumes:
   pgdata:

@@ -26,10 +26,12 @@ backend/                    Django project (uv-managed, Python 3.12)
     sandbox_service/        Docker sandbox (Phase 3): executor.py (sandbox worker only), commands.py,
                             install.py, tasks.py, SandboxRun model
   tests/                    pytest suite + factories.py
-sandbox-images/             runner image(s) for the sandbox, e.g. python3.12/Dockerfile (Phase 3)
+sandbox-images/             runner image(s) for the sandbox (python3.12/) and the PyPI-only egress
+                            proxy (egress-proxy/) that is the sandbox network's only way out
 frontend/                   Next.js (Phase 5)
 evals/fixtures/             seeded-failure repos + recorded CI logs for `make eval` (Phase 2)
-infra/                      docker-compose.yml (dev); EC2 deployment files (Phase 6)
+infra/                      docker-compose.yml (dev); Phase 6: docker-compose.prod.yml (app host),
+                            docker-compose.sandbox.yml (sandbox host), host/ (bootstrap), aws/ (CloudFormation)
 .claude/skills/             vendored skills: TDD, systematic debugging, branch finishing, webapp testing
 ```
 
@@ -57,7 +59,7 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 
 ## Invariants (a change that weakens one is wrong even if tests pass)
 
-1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. Never relax these without an escape test and a SPEC update.
+1. **Repo code, tests and model-suggested commands run only in the sandbox.** Only `apps/sandbox_service` talks to Docker, only on the `sandbox` queue. The Docker socket is root on its host: never mount it into `api` or `worker`. Until the sandbox has a dedicated hardened host, run only trusted repos. The agent worker may extract tarballs and run `git apply` / `git apply --check` (argument list, no shell, timeout), and nothing else. Sandbox containers: fresh per run, uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID limits, size-capped tmpfs, empty env, no host mounts or socket, network removed before the check runs. During install the container is only on the `internal` sandbox network whose sole exit is the egress proxy (HTTPS CONNECT to PyPI, internal addresses refused); the executor fails closed if the network isn't internal, the proxy is unreachable, or a required runtime is missing, and never creates a network itself. The sandbox worker's DB role may only read sandbox runs and update their result columns (`RESULT_FIELDS`). Never relax these without an escape test and a SPEC update.
 2. **Secrets stay out:** GitHub App key, installation tokens and LLM keys never go into prompts, logs, DB rows, exceptions or sandbox containers.
 3. **The model's tools are read-only** (list/read/search the workspace). It never gets tools that write files, run commands, or call GitHub. Code decides every action.
 4. **Never merge, never push to an existing branch.** Only `buildfix/<investigation-id>-<short-sha>` branches.
@@ -66,6 +68,15 @@ Single test: `cd backend && uv run pytest tests/test_api.py -k dashboard`.
 6. **Logs and test output are redacted** before reaching the LLM, DB or app logs.
 7. **Tenant isolation:** API querysets go through `OrgScopedMixin` / `scope_to_user`. Never fetch by a URL id without scoping.
 8. **Status changes only via `apps/investigations/status.transition()`**, which validates the edge, persists a `StatusChange`, and enforces the 3-attempt limit. Every investigation ends in `completed`, `failed` or `unable_to_fix`.
+
+9. **Who may run code in production** (Phase 6): in stage 6A only repositories the owner controls (installation-account allowlist, closed registration, private GitHub App), enforced in code. Repository code runs only on the dedicated sandbox host, which holds no GitHub/OpenAI/Django/database secrets and returns results only through the agent queue; runner containers can't reach the host, instance metadata or internal networks. Invited users' repositories (6B) only after gate B in PLAN.md. Don't loosen these without the owner's sign-off.
+   In code today: invite-only registration (`REGISTRATION_MODE`), the `GITHUB_ALLOWED_ACCOUNTS` allowlist, and the intake gate (`apps/investigations/intake.py`: pause switch, one active investigation per repository, daily per-org run cap) at every start and retry; installation tokens scoped to one repository and the needed permissions; patches limited to regular files.
+
+## Deployment rules (Phase 6)
+- Nothing is created, bought or changed on AWS, and no production GitHub App setting is touched, without the owner's explicit go-ahead in chat.
+- Secrets live in AWS Secrets Manager / SSM Parameter Store (KMS) and are rendered per service on each host; the sandbox host gets none of the app secrets. Never bake secrets into images, Compose files, CloudFormation outputs or CI logs. CI reaches AWS only through OIDC.
+- Infrastructure changes go through CloudFormation change sets in `infra/aws/`, reviewed before they run.
+- Every deploy is reversible: images tagged by git SHA, an RDS snapshot before migrations, migrations that the previous release can run against (expand → contract), rollback to the previous tag.
 
 ## Conventions
 

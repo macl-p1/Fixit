@@ -11,11 +11,11 @@ Companion to [SPEC.md](SPEC.md) (what we build) and [docs.md](docs.md) (what eac
 | 2 | Agent | ✅ Done | Real demo failure diagnosed (confidence 0.98), patch applies |
 | 3 | Validation (sandbox) | ✅ Done | Demo fix validated in the sandbox; eval: diagnosis 8/8, validated fixes 6/7. Upgraded 2026-12-21: test-failure diff (per-test results, `passed_with_preexisting_failures`) |
 | 4 | GitHub integration + PRs | ✅ Done | Real check: demo retry → PR #1; pushed bug → webhook → PR #2 in ~50 s; both PRs pass GitHub CI |
-| 5 | Frontend | 🚧 In progress: UI built; E2E journey next | — |
-| 6 | Deployment (AWS) | ⬜ Not started | — |
+| 5 | Frontend | ✅ Done | UI from the Claude Design wireframes; real journey (register → install → connect → failed CI → live → validated PR #4) in 43 s |
+| 6 | Deployment + production readiness (AWS) | 📝 Planned (6A owner-only, 6B private beta), waiting for review | — |
 | 7 | Hardening | ⬜ Not started | — |
 
-**Current phase:** Phase 4 done. **Next:** Phase 5 (frontend), planned below; waiting for the owner's OK to build.
+**Current phase:** Phase 5 done; validation upgraded (test-failure diff, real check passed 2026-12-21). **Next:** Phase 6 on AWS, planned below in two stages (6A owner-only production, 6B private beta); waiting for the owner's review. Nothing is deployed or purchased until then.
 
 ## How we work
 
@@ -263,7 +263,7 @@ Validation used to decide on exit codes, so any repo with an unrelated failing t
 - [x] PR body warns at the top and lists targets fixed, pre-existing failures, potentially flaky tests and CI failures not reproduced; the dashboard counts these PRs separately; the UI shows the test breakdown
 - [x] Tests: 610 backend (plus 11 real-Docker), 42 frontend
 - [x] Review fixes (2026-12-21), all with regression tests: pytest hooks/plugins/selection flags rejected in patches; tests that disappear are rejected; targets must be reproduced for every accepted status (module-level collection errors parsed); potentially flaky new failures are inconclusive (no PR); failure fingerprints catch pre-existing failures that change; honest PR/UI wording; reversible migration (tested on PostgreSQL 16); unmatched targets inconclusive; suffix matching needs one consistent offset; re-runs keep the CI config flags; partial fixes shown as such in every list; stale baselines re-run
-- [ ] Real check on GitHub with a repo that has an unrelated failing test (needs the owner's OK; uses OpenAI)
+- [x] Real check on GitHub with a repo that has an unrelated failing test. Run 1 FAIL (multi-file patches broke `git apply --check --recount`; fixed). **Run 2 PASS:** `passed_with_preexisting_failures`, [PR #5](https://github.com/macl-p1/buildfix-demo/pull/5) (see docs.md)
 
 ---
 
@@ -355,7 +355,7 @@ Agent:    … evaluate_validation (passed) → create_pull_request → finalize 
 
 ---
 
-## Phase 5 — Frontend 🚧 (in progress)
+## Phase 5 — Frontend ✅
 
 **Goal:** a web UI where a developer signs in, connects repositories, and watches investigations move from failure to PR. It covers the four pages in SPEC §3.8.
 
@@ -485,54 +485,477 @@ Before B: the App's installation is currently linked to the old dev organization
 - [x] Investigation detail (status polling, timeline, root cause, attempts with `DiffView` and sandbox results, agent steps, logs, PR card, retry)
 - [x] Settings (account, installations, install button, connect/disconnect)
 - [x] Component tests (Vitest)
-- [ ] E2E stand-ins: GitHub stub container, scripted LLM recorded from a real demo run, `config.settings.e2e`, configurable GitHub URLs with guards (+ backend tests that `dev`/`prod` refuse them)
-- [ ] E2E journey (Playwright): Register → Install → Connect → Trigger failed run → Watch live → Validated PR; plus a short retry test (a scripted bad patch ends `unable_to_fix`, **Retry** in the UI starts a new run)
-- [ ] CI `frontend` job: lint, typecheck, unit tests, build, generated types up to date. CI `e2e` job: builds the sandbox image, brings up the Compose stack with the `e2e` profile, and runs the journey
-- [ ] Real run B with the owner (paid; writes to `buildfix-demo`); results in docs.md
-- [ ] README, CLAUDE.md commands, SPEC, docs.md
+- [ ] ➜ moved to Phase 6 (task 6.9). E2E stand-ins: GitHub stub container, scripted LLM recorded from a real demo run, `config.settings.e2e`, configurable GitHub URLs with guards (+ backend tests that `dev`/`prod` refuse them)
+- [ ] ➜ moved to Phase 6 (task 6.9). E2E journey (Playwright): Register → Install → Connect → Trigger failed run → Watch live → Validated PR; plus a short retry test (a scripted bad patch ends `unable_to_fix`, **Retry** in the UI starts a new run)
+- [ ] ➜ moved to Phase 6 (task 6.9). CI `frontend` job: lint, typecheck, unit tests, build, generated types up to date. CI `e2e` job: builds the sandbox image, brings up the Compose stack with the `e2e` profile, and runs the journey
+- [x] Real run B with the owner (paid; writes to `buildfix-demo`); results in docs.md
+- [x] README, CLAUDE.md commands, SPEC, docs.md
 
 ### Done when
-- [ ] `make up` serves the UI at `http://localhost:3000`, and every API call goes through the proxy (same origin)
-- [ ] **Automated journey (A) passes locally and in CI:** Register → Install GitHub App → Connect repository → Trigger failed workflow → Watch investigation (live, no reloads) → See validated PR (before failed, after passed, one PR on a `buildfix/` branch, not merged)
-- [ ] **Real journey (B) done once with the owner** against real GitHub and OpenAI, ending in a real PR on `buildfix-demo`
-- [ ] An investigation page updates live while the agent runs, then stops polling at a final status, and shows root cause, diff, sandbox before/after, agent steps, logs and the PR link
-- [ ] Retry works from the UI; Disconnect and Connect work for admins and are hidden for developers
-- [ ] Tests:
+- [x] `make up` serves the UI at `http://localhost:3000`, and every API call goes through the proxy (same origin)
+- [ ] ➜ moved to Phase 6. **Automated journey (A) passes locally and in CI:** Register → Install GitHub App → Connect repository → Trigger failed workflow → Watch investigation (live, no reloads) → See validated PR (before failed, after passed, one PR on a `buildfix/` branch, not merged)
+- [x] **Real journey (B) done once with the owner** against real GitHub and OpenAI, ending in a real PR on `buildfix-demo`
+- [x] An investigation page updates live while the agent runs, then stops polling at a final status, and shows root cause, diff, sandbox before/after, agent steps, logs and the PR link
+- [x] Connect works for admins (real run); all three are locked for developers (checked in the browser). Retry and Disconnect from the UI are covered by the automated journey (moved to Phase 6), not yet clicked against a live run
+- [x] Tests (Vitest, plus the redirect checked in the browser):
   - signed-out users are redirected
   - an external `next` is ignored
   - model or log text containing HTML or `<script>` shows as text
   - a non-GitHub link isn't rendered as a link
   - CSRF header is sent on unsafe requests
-- [ ] Lint, typecheck, unit tests and build pass locally and in CI
+- [x] Lint, typecheck, unit tests and build pass locally (CI job moved to Phase 6)
 
 ---
 
-## Phase 6 — Deployment (AWS) ⬜
+## Security hardening before the beta (audit 2026-12-21) ✅ (code; infra items stay in Phase 6)
 
-**Goal:** the MVP running on a single EC2 instance.
+From the security audit's P0/P1 list. Each item has regression tests; see docs.md for detail.
 
-**Tasks**
-- [ ] Production Docker Compose (gunicorn, Next.js, Caddy for HTTPS)
-- [ ] AWS resources:
-  - EC2 instance with an IAM role
-  - RDS PostgreSQL, if the budget allows
-  - S3 for logs and artifacts, and ECR repositories
-  - CloudWatch logs and basic alarms
-  - secrets in SSM Parameter Store
-- [ ] Block instance metadata from sandbox containers
-- [ ] Deploy script and README docs
+- [x] **C1** Install-phase network: `internal` sandbox network + PyPI-only CONNECT proxy (`sandbox-images/egress-proxy`); executor fails closed (network missing/not internal, proxy unset/unreachable). Docker escape test from an install-phase container: host ports, other networks/containers, metadata, private ranges, internet and DNS blocked; proxy refuses all but PyPI:443.
+- [x] **C1** Dev stack: Postgres/Redis not published, API/UI on 127.0.0.1, Redis password, generated secrets (`make env`); compose refuses to start without them.
+- [x] **C2 (code part)** `SANDBOX_REQUIRED_RUNTIME` guard (prod default `runsc`); sandbox worker's own DB role (SELECT + result-column UPDATE on sandbox runs) and its own Django secret key. *The dedicated gVisor host stays task 6.3.*
+- [x] **H1** Invite-only registration; `GITHUB_ALLOWED_ACCOUNTS` at install, listing/connect, webhook, start, retry, agent start.
+- [x] **H2** Trusted client IP for throttles; per-email login lockout.
+- [x] **H3** Pause switch, one active investigation per repository (DB constraint), daily per-org run cap, at creation and retry with the org row locked.
+- [x] **M1** Installation tokens scoped to one repository + needed permissions.
+- [x] **M2** Admin off unless `DJANGO_ADMIN_ENABLED`; production settings refuse unsafe values at startup.
+- [x] **L1** Patches: no symlinks, submodules, executable files or mode changes.
+- [ ] Later (not P0/P1): `/api/schema/` behind login (L2), streamed non-redirect downloads (L3), webhook-delivery retention (L4), image digests + pytest bump (L5), shorter sessions (L6).
+
+## Phase 6 — Deployment and production readiness on AWS 📝 (planned; waiting for the owner's review)
+
+**Goal:** BuildFix running on AWS behind HTTPS, first for the owner's own repositories (stage 6A), then for a small invited private beta (stage 6B). Backups must have been restored, alarms must have fired in a test, rollbacks must have been rehearsed, and spend must have a hard ceiling.
+
+**How this phase is split**
+- **Stage 6A, owner-only production.** Everything is deployed on AWS, but only repositories the owner controls run (invariant 9). Tasks 6.1–6.11 and 6.13.
+- **Gate B, the beta security gate.** Other people's code runs only after: the dedicated sandbox host and gVisor are in place (6.3), install-phase egress is restricted (6.3, D9), the tenant-isolation audit passes (6.6), and a written security review is done (6.12).
+- **Stage 6B, private beta.** Invited users and their own repositories (6.12).
+
+**Not done until the owner says so:** creating AWS resources, buying a domain, any spend, creating or changing the production GitHub App, and inviting anyone. Everything that can be is built and tested locally first.
+
+**Out of scope** (Phase 7 or later): Kubernetes, ECS/Fargate, Auto Scaling, Multi-AZ application hosts, microservices, per-job microVMs, Docker socket proxy, X-Ray / OpenTelemetry tracing.
+
+### Target architecture (AWS)
+
+```
+               Route 53 (DNS, health check)        ACM certificate
+                         │                               │
+Internet ──► AWS WAF ──► Application Load Balancer :443 (HTTP→HTTPS redirect)
+                         ├─ /api/*, /admin/ ──► app host :8000 (api)
+                         └─ everything else ──► app host :3000 (web)
+
+VPC, 2 AZs · public subnets: ALB + the two hosts (outbound via Internet Gateway, no NAT)
+             private subnets: RDS + ElastiCache (no internet route)
+┌─ App host · EC2 t3.medium · Compose ─────────┐   ┌─ Sandbox host · EC2 t3.large · Compose ───────┐
+│ api      Django + gunicorn                    │   │ sandbox-worker  Celery "sandbox" queue          │
+│ web      Next.js (next start)                 │   │ dockerd + gVisor (runsc) runner containers      │
+│ worker   Celery "agent" queue                 │   │ egress proxy (PyPI allowlist, D9) for installs  │
+│ beat     Celery beat (single instance)        │   │ SG inbound: none · no SSH (SSM only)            │
+│ SG inbound: 8000/3000 from the ALB only       │   │ secrets: Redis AUTH only (no DB, D8)            │
+│ secrets: Django, OpenAI, GitHub App, DB, Redis│   │ IAM: S3 hand-off read/delete, ECR pull, logs    │
+└───────────────┬───────────────────────────────┘   └───────────────┬────────────────────────────────┘
+                │ TLS                                                │ TLS
+     RDS PostgreSQL 16 (encrypted, PITR)    ElastiCache Redis/Valkey (TLS + AUTH, encrypted)
+
+S3: sandbox hand-off (workspace tarballs, 1-day expiry) · exports · ALB access logs   ECR (scan on push)
+Secrets Manager + SSM Parameter Store (KMS) · CloudWatch Logs/metrics/alarms → SNS · CloudTrail
+GuardDuty · AWS Backup · AWS Budgets      GitHub Actions ──OIDC──► ECR push, deploy via SSM Run Command
+```
+
+Why this shape:
+- **Managed data services:** RDS gives automated backups and point-in-time recovery; ElastiCache gives TLS, AUTH and patching. Neither is ours to operate.
+- **Two hosts, not one.** Repository code runs on a machine that holds **no** GitHub App key, OpenAI key or database password. A sandbox escape then reaches only the sandbox host. On the single-host plan it reached everything, including write access to every installed repository. This was Phase 7 before; it moves into Phase 6 because a private beta means running other people's code.
+- **ALB + ACM + WAF** instead of Caddy on the host: managed certificates, health checks for deploys and rollbacks, and rate-limit rules in front of the webhook and auth endpoints.
+- **EC2 + Docker Compose stays the unit of deployment.** The sandbox needs its own Docker daemon (with gVisor), which rules out Fargate, and Compose is what already works.
+- **No NAT gateway** (D3): hosts sit in public subnets with no inbound rules except the ALB, so outbound traffic needs no NAT. Data stays in private subnets.
+- **Cost:** see the rough estimate under the decisions table. Check it with the AWS Pricing Calculator for the chosen region before approving.
+
+### Main risk, stated plainly: running repository code
+
+The sandbox runs the repository's tests, `conftest.py` and `setup.py` (during `pip install`). Containers share their host's kernel.
+
+| Risk | Impact | Phase 6 mitigation | What remains |
+|---|---|---|---|
+| Container escape (kernel/runtime bug) | Root on the **sandbox host** | gVisor `runsc`; uid 10001, read-only root, `cap_drop=ALL`, no-new-privileges, CPU/memory/PID/tmpfs/time limits (existing); dedicated host with no app secrets (6.3) | An escape still gives the Docker socket and Redis access on that host, so it can forge sandbox results (PRs still need human review) or disrupt queues. Phase 7: per-job microVMs |
+| Forged sandbox results from a compromised sandbox host | Bad patches proposed as PRs in any tenant's repo | Results go back through the agent queue only (D8), checked against the job (`SandboxRun` row, run/attempt IDs); the agent re-checks the patch rules; PRs are never merged automatically | Can't be fully prevented while one host serves every tenant |
+| Instance metadata | Instance-role credentials | IMDSv2, hop limit 1; `DOCKER-USER` drop to 169.254.169.254; a sandbox-host role that can only read/delete S3 hand-off objects, pull ECR and write logs | — |
+| Exfiltration during `pip install` | Leaks the repository's own code; attack traffic leaves from our IP | Install-phase egress through an allowlist proxy (PyPI and files.pythonhosted.org only, D9); no secrets in containers (existing env tests) | Malicious packages that *are* on PyPI |
+| Reaching internal services | Redis or the database from runner containers | Runner containers sit on a bridge with `DOCKER-USER` rules: no host, no VPC/RFC 1918, no link-local; the sandbox host has no database credentials at all (D8) | — |
+| Abuse and cost | OpenAI and AWS spend, compute | Registration closed (6A) / invite-only (6B); installation-account allowlist; per-org daily caps; OpenAI hard limit; AWS Budgets; WAF rate limits | — |
+| Resource exhaustion | Sandbox host unavailable | Existing per-container limits; concurrency 1; cgroup ceiling; auto-recovery alarm | Queue delays under load |
+
+### Tasks
+Each task lists its **objective**, **steps**, **acceptance criteria**, **security risks** and **dependencies**. Local work comes first; AWS work only after the owner's go-ahead.
+
+#### 6.1 Production architecture and infrastructure as code
+- **Objective:** All AWS resources defined in code, reviewable and reproducible, created in one stack.
+- **Steps:**
+  1. `infra/aws/` with CloudFormation templates (D2): network (VPC, 2 public + 2 private subnets, IGW, route tables, no NAT), security groups, ALB + target groups + listeners, ACM certificate (DNS validation in Route 53), WAF web ACL, two EC2 hosts (launch templates, IMDSv2 required, encrypted gp3, instance profiles), RDS, ElastiCache, S3 buckets, ECR repositories, KMS key, CloudWatch log groups, SNS topic, alarms, budgets, AWS Backup plan, CloudTrail, GuardDuty.
+  2. Security groups: ALB 443/80 from the internet; app host 8000/3000 from the ALB SG only; sandbox host no inbound; RDS 5432 from the app host SG only; ElastiCache 6379 from the app and sandbox host SGs only.
+  3. Host bootstrap (`infra/host/`): cloud-init plus an idempotent `setup.sh` for Ubuntu 24.04, Docker Engine + Compose, the SSM agent, the CloudWatch agent and unattended security upgrades, plus the `runsc` runtime on the sandbox host.
+  4. `cfn-lint` and `cfn-guard`-style checks in CI. A change set is always reviewed before it is executed.
+- **Acceptance:**
+  - The stack creates from scratch in an empty account and region and deletes cleanly (except retained data).
+  - Only 80/443 are reachable from the internet; no SSH anywhere; hosts are reachable by SSM Session Manager.
+  - CI lints the templates.
+- **Security risks:**
+  - An over-broad security group or IAM policy in a template.
+  - Public RDS or ElastiCache by mistake.
+  - S3 buckets without Block Public Access.
+  - Mitigated by template checks, explicit `PubliclyAccessible: false`, and a reviewed change set.
+- **Dependencies:** D1–D7; the owner's AWS account and go-ahead; a domain (D1).
+
+#### 6.2 PostgreSQL, Redis and Celery in production
+- **Objective:** Managed, encrypted data services and a Celery setup that survives restarts, redeliveries and deploys.
+- **Steps:**
+  1. **RDS PostgreSQL 16** (D4): `db.t4g.small`, Single-AZ, gp3, storage encrypted with the KMS key, automated backups (14 days) and PITR, deletion protection, Performance Insights, `rds.force_ssl=1`, `statement_timeout` and `idle_in_transaction_session_timeout` in the parameter group.
+  2. **Database roles:** `buildfix_migrate` (DDL, used only by the migrate job), `buildfix_app` (DML on app tables, no DDL), and a read-only `buildfix_metrics`. No app process uses the master user. Credentials in Secrets Manager with rotation.
+  3. **Connections:** size `CONN_MAX_AGE` and gunicorn/Celery concurrency against `max_connections`; `sslmode=verify-full` with the RDS CA bundle.
+  4. **ElastiCache** (D5), Redis-compatible: `cache.t4g.micro`, in-transit TLS, AUTH token, encryption at rest; no backups needed (queue state is rebuilt by the reaper, see 6.10).
+  5. **Celery:**
+     - `rediss://` broker with certificate checks;
+     - `broker_transport_options.visibility_timeout` above the longest task;
+     - `task_acks_late` and `worker_prefetch_multiplier=1`;
+     - `task_ignore_result=True` and no result backend (results aren't read);
+     - `worker_max_tasks_per_child`;
+     - queues `agent` (app host) and `sandbox` (sandbox host);
+     - exactly one `beat`.
+  6. Verify that every task stays idempotent under redelivery (existing claim logic for sandbox runs; investigation locks).
+- **Acceptance:**
+  - Killing a worker mid-task leads to a redelivery that completes without duplicates.
+  - The app works with TLS-only connections to both services.
+  - Restoring a PITR copy works (see 6.10).
+  - The migrate role is the only one with DDL rights (test).
+- **Security risks:**
+  - Plaintext connections inside the VPC.
+  - The app using the master user.
+  - Celery executing unexpected task types: JSON serializer only (already), and the sandbox host can publish only to the queues it needs (Redis ACL user per host).
+- **Dependencies:** 6.1, 6.5.
+
+#### 6.3 Secure sandbox isolation
+- **Objective:** Repository code runs on a dedicated host that holds no application secrets, under gVisor, with no route to metadata or internal services and restricted egress during installs.
+- **Steps:**
+  1. **Sandbox host** (from 6.1) runs only `sandbox-worker`, `dockerd` with `runsc` as the sandbox runtime (`SANDBOX_RUNTIME=runsc`), and the runner image pulled from ECR.
+  2. **Hand-off through S3 instead of a shared volume:** the agent uploads the workspace tarball to `s3://<handoff>/inv-<id>/run-<n>/<label>.tar` (SSE-KMS, 1-day lifecycle). The sandbox host's role can only `GetObject`/`DeleteObject` there. TDD in `sandbox_service/services.py` (a storage interface; the local volume stays for dev).
+  3. **Results without database access** (D8): the sandbox task sends its result (status, exit code, output tail, per-test results, re-run) as a message on the `agent` queue. A small agent-side task validates it against the queued `SandboxRun` (same investigation/run/attempt/kind, status `running`), saves it, and resumes the investigation. TDD with forged and replayed results.
+  4. **Network:** IMDSv2 hop limit 1, plus `DOCKER-USER` rules on the runner bridge (drop host, VPC CIDR, RFC 1918, link-local, metadata).
+  5. **Install-phase egress through a small allowlist proxy on the host** (D9). It allows only `pypi.org` and `files.pythonhosted.org`; `pip` is pointed at it; all other egress from the runner bridge is dropped.
+  6. **Docker containment tests on the sandbox host under `runsc`:**
+     - all existing escape tests;
+     - IMDS unreachable;
+     - the VPC, RDS and ElastiCache unreachable from runner containers;
+     - non-allowlisted domains unreachable during install;
+     - runtime reported as `runsc`.
+  7. A cgroup slice caps total sandbox CPU/memory; concurrency 1 (more later by measurement).
+- **Acceptance:**
+  - All containment tests pass on the real sandbox host.
+  - The sandbox host's environment and instance role contain no OpenAI, GitHub, Django or database secrets (automated check against the rendered env and IAM policy).
+  - A forged or replayed result message is rejected (tests).
+  - A real investigation validates end to end through S3 hand-off and queue results.
+- **Security risks:**
+  - The Docker socket is root on the sandbox host; with no secrets there, the damage is limited to that host.
+  - Forged results (table above).
+  - gVisor compatibility gaps make some test suites fail (they become `inconclusive`, never a false pass).
+  - Malicious PyPI packages.
+- **Dependencies:** 6.1, 6.2, 6.5; D7, D8, D9.
+
+#### 6.4 GitHub App and webhook security
+- **Objective:** A production GitHub App with least privilege, webhooks that can't be forged, replayed or used to flood us, and installations limited to accounts we allow.
+- **Steps:**
+  1. Create a **separate** production App (the owner does this; I prepare the values). Webhook `https://<domain>/api/webhooks/github/`, callback `https://<domain>/api/github/callback/`, OAuth during install. Permissions: Actions read, Contents read & write, Pull requests read & write, Metadata read; events `workflow_run`, `installation`, `installation_repositories`. Private in 6A; public with an account allowlist in 6B (D12).
+  2. `BUILDFIX_ALLOWED_GITHUB_ACCOUNTS`: the install callback and webhooks refuse installations from other accounts, with a clear message. Prod refuses to start with it empty. TDD.
+  3. Keep the existing safeguards and add tests for the prod settings:
+     - HMAC-SHA256 signatures with constant-time comparison;
+     - idempotency by `X-GitHub-Delivery`;
+     - one investigation per run;
+     - bot branches ignored.
+
+     Add a request body size limit at the WAF and in Django.
+  4. WAF on the ALB: a rate-based rule on `/api/webhooks/github/`, an optional source-IP rule from GitHub's published `hooks` ranges (`/meta`), AWS managed common rules, and auth endpoint rate limits.
+  5. App private key in Secrets Manager. Runbook for key rotation (GitHub allows two keys at once) and webhook secret rotation.
+  6. Installation tokens stay in memory only (existing). Confirm with a log and database scan.
+- **Acceptance:**
+  - Unsigned, wrongly signed, replayed and oversized webhooks are rejected (tests, plus one manual check against prod).
+  - An installation from an unlisted account is refused.
+  - Key rotation is rehearsed once.
+- **Security risks:**
+  - App private key theft means write access to every installed repository; it lives only in Secrets Manager and on the app host, never on the sandbox host.
+  - Webhook flooding → WAF and throttles.
+  - Over-broad App permissions.
+- **Dependencies:** 6.1 (domain, ALB, WAF), 6.5.
+
+#### 6.5 Secret management
+- **Objective:** Every secret lives in AWS, is encrypted with our KMS key, reaches only the process that needs it, and can be rotated by a runbook.
+- **Steps:**
+  1. **Secrets Manager:** RDS credentials (managed rotation), GitHub App private key, OpenAI key, Django secret key, webhook secret, OAuth client secret, Redis AUTH tokens (one per host). **SSM Parameter Store** (standard) for non-secret config.
+  2. `scripts/render-env.sh` on each host fetches only that host's secrets (IAM scoped by name prefix) and writes per-service env files (root-owned, 0600) at boot and deploy. A CI check on the rendered files proves the sandbox host gets none of the app secrets.
+  3. Nothing secret in images, Compose files, CloudFormation outputs, GitHub Actions logs or CloudWatch Logs (existing redaction, plus a CI grep on built images).
+  4. Runbooks for rotating each secret and for a suspected leak (revoke first, then rotate, then investigate).
+  5. Prod settings check at startup: refuse to boot with `DEBUG`, a default or short secret key, empty allowlists, dev-only values (smee, localhost), or missing secrets. TDD.
+- **Acceptance:**
+  - Rotating each secret is rehearsed without downtime beyond a rolling restart.
+  - The sandbox host's IAM policy can't read any app secret (IAM policy simulator check in CI).
+  - Prod refuses to start with unsafe config (tests).
+- **Security risks:** Secrets in logs or crash reports (existing redaction plus tests); over-broad `secretsmanager:GetSecretValue`; secrets left in shell history during setup (all setup through scripts and SSM).
+- **Dependencies:** 6.1.
+
+#### 6.6 Multi-tenant authorization and data isolation
+- **Objective:** No user can see or act on another organization's data, through the API, the UI, webhooks, the sandbox or PRs, and that's proven by tests rather than convention.
+- **Steps:**
+  1. **Endpoint matrix test:** enumerate every URL pattern from the URLconf and, for each object endpoint and action, assert that a user from another org gets 404 (or 403 for actions). It must fail if a new endpoint isn't covered.
+  2. **Role tests** for owner / admin / developer on every mutating action (connect, disconnect, retry, install).
+  3. **Webhook → org mapping:**
+     - events are processed only for installations linked to an org and repositories connected to that org;
+     - PR creation uses the investigation's own installation token;
+     - test with two orgs sharing nothing.
+  4. **Sandbox isolation per tenant:** a fresh container per run, hand-off objects keyed by investigation and deleted after use, no shared caches between runs (pip cache off, existing).
+  5. **Quotas per org:** investigations per day, concurrent investigations, and an OpenAI token budget per day (token usage is already recorded per node execution). Over-quota work is recorded as skipped with a visible reason.
+  6. **Data retention:** failure logs, code excerpts and sandbox output are kept for N days (D10), then purged by a periodic task. "Delete my organization" removes everything (owner only, confirmed). Export on request.
+  7. **Django admin:** off in prod, or on with staff-only accounts behind a WAF IP allowlist and MFA (D11).
+  8. **Audit log** of membership changes, repository connects/disconnects and manual retries.
+- **Acceptance:**
+  - The endpoint matrix covers 100 % of routes and passes.
+  - The two-org webhook and PR tests pass.
+  - Quota and retention tasks are tested.
+  - A manual check with two real accounts in prod (6B gate) finds no cross-tenant access.
+- **Security risks:** New endpoints without scoping (the matrix test catches them); the wrong installation token used for a repository; logs containing another tenant's data (logs carry IDs, not content).
+- **Dependencies:** none for the code work; 6.12 for the gate.
+
+#### 6.7 Production images and app hardening
+- **Objective:** Small, non-root, reproducible images and production settings that fail closed.
+- **Steps:**
+  1. `frontend/Dockerfile`: multi-stage, `next build` with standalone output, non-root, `next start`.
+  2. Backend image: `collectstatic` at build (served by WhiteNoise or the Next.js host), gunicorn with timeouts, non-root (existing).
+  3. Runner image (`sandbox-images/`) pinned by digest, rebuilt weekly for security updates.
+  4. `infra/docker-compose.prod.yml` (app host) and `infra/docker-compose.sandbox.yml` (sandbox host):
+     - images by tag, no bind mounts;
+     - restart policies, healthchecks and per-service resource limits;
+     - `awslogs` log driver;
+     - read-only root filesystems where possible.
+  5. `BUILDFIX_REGISTRATION` = `closed` / `invite` / `open` (prod default `closed`); the owner account is created by a management command. TDD.
+  6. Kill switches by environment variable:
+     - `BUILDFIX_INTAKE_PAUSED`: webhooks recorded but not investigated;
+     - `BUILDFIX_PR_CREATION_PAUSED`: validated fixes wait;
+     - `BUILDFIX_ACCEPT_PARTIAL_FIXES`: `passed_with_preexisting_failures` opens no PR.
+
+     TDD.
+  7. Image scanning: ECR scan on push, plus a CI scan step that fails on critical findings.
+- **Acceptance:**
+  - Images build in CI, run as non-root, and pass the scan.
+  - The prod Compose stack runs end to end locally (with local Postgres/Redis standing in for RDS/ElastiCache).
+  - The kill switches are tested.
+- **Security risks:** Vulnerable base images; dev settings leaking into prod (startup check, 6.5); `/admin/` exposed (6.6).
+- **Dependencies:** none (local first).
+
+#### 6.8 Observability and monitoring
+- **Objective:** We know within minutes when BuildFix is down, slow, failing investigations, or spending too much, and we can trace one investigation across hosts.
+- **Steps:**
+  1. Structured JSON logs with `request_id`, `investigation_id`, `run_number`, `attempt`, `node` and `delivery_id`, with no secrets or code (existing redaction). Ship to CloudWatch Logs by service; 30-day retention.
+  2. **Metrics** (CloudWatch embedded metric format or metric filters):
+     - investigations by final status and validation status;
+     - time to PR;
+     - sandbox duration and queue wait;
+     - Celery queue depth (small publisher task on beat);
+     - OpenAI tokens per day and per org;
+     - webhook outcomes;
+     - ALB 5xx and latency;
+     - RDS CPU, connections and storage;
+     - ElastiCache memory.
+  3. **Alarms → SNS (email, D10):**
+     - Route 53 health check on `/api/health/` (DB and Redis checked) failing;
+     - ALB unhealthy targets;
+     - 5xx spike;
+     - beat heartbeat stale for more than 10 minutes;
+     - a queue older than N minutes;
+     - sandbox host status check (auto-recovery);
+     - disk above 80 % or memory above 90 %;
+     - RDS free storage low;
+     - spike in failed investigations;
+     - OpenAI daily tokens above the threshold;
+     - a GuardDuty finding;
+     - Budgets at 50, 80 and 100 %.
+  4. One CloudWatch dashboard for the service. CloudTrail (management events) and GuardDuty enabled account-wide.
+- **Acceptance:** Each alarm fires in a deliberate test (stop the api container, fill a queue, stop beat) and recovers; the dashboard shows a real investigation's metrics; a single investigation can be followed across both hosts by its ID.
+- **Security risks:** Logs leaking secrets or code (redaction plus tests); alert fatigue hiding real incidents (start with few alarms and tune).
+- **Dependencies:** 6.1, 6.7.
+
+#### 6.9 CI/CD deployment
+- **Objective:** Every change is tested and built in CI, and deployed to AWS by a reviewed, repeatable, reversible process without long-lived credentials.
+- **Steps:**
+  1. CI (existing backend job) plus:
+     - **frontend job** (lint, typecheck, unit tests, build, generated types up to date: carried over from Phase 5);
+     - **docker job** (containment tests);
+     - **template lint**;
+     - **dependency audit** (`pip-audit`, `npm audit` on high/critical).
+  2. **Automated E2E journey** (carried over from Phase 5): GitHub stub and scripted LLM, allowed only under `config.settings.e2e`; Playwright: Register → Install → Connect → failed run → live → validated PR, plus the partial-fix and retry paths. Needs the Playwright image (~1.5 GB download, asked for separately).
+  3. **Build workflow** on `main`: build backend, frontend and runner images tagged with the git SHA, scan them, and push to ECR through **GitHub OIDC** (a role that can only push to these repositories).
+  4. **Deploy workflow** (manual, GitHub environment with required approval):
+     1. Take an RDS snapshot.
+     2. Run migrations as a one-off container with the migrate role.
+     3. Roll the sandbox host, then the app host, through SSM Run Command (`scripts/deploy.sh <tag>`).
+     4. Wait for the ALB and app health checks.
+     5. Roll back automatically to the previous tag if unhealthy (6.11).
+  5. Branch protection on `main`: CI required, no force pushes.
+- **Acceptance:**
+  - A deploy and an automatic rollback each run once through the workflow.
+  - No AWS access keys exist in GitHub.
+  - The E2E journey and frontend job are green in CI.
+- **Security risks:**
+  - A compromised workflow pushing images: scope the OIDC trust to this repository, the `main` branch and the deploy environment; require approval.
+  - Supply chain: pinned actions (by SHA) and dependency audit.
+- **Dependencies:** 6.1, 6.7.
+
+#### 6.10 Backup and recovery
+- **Objective:** Data can be recovered to any point in the last 14 days, a total loss of the hosts is recoverable from code, and both have been rehearsed.
+- **Steps:**
+  1. **RDS:** automated backups with PITR (14 days); a manual snapshot before each migration (6.9); AWS Backup plan with daily snapshots kept 35 days (optional cross-region copy, D10).
+  2. **Hosts are disposable:** everything on them comes from CloudFormation, ECR images and Secrets Manager, so no EBS backups are needed. ElastiCache holds only queue state; after a Redis loss the reaper re-queues stuck investigations (existing).
+  3. **S3:** versioning on exports; the hand-off bucket expires objects after 1 day (no backup needed).
+  4. **Targets:** RPO at most 5 minutes (PITR); RTO at most 2 hours for a full rebuild.
+  5. **Runbooks** in `docs/runbooks.md`:
+     - restore by PITR to a new instance and switch the app to it;
+     - rebuild a host;
+     - recover from Redis loss;
+     - suspected sandbox escape (isolate the host, rotate the Redis token, rebuild the host from scratch, review recent PRs);
+     - suspected App key leak (revoke on GitHub first).
+- **Acceptance:**
+  - **Rehearsed:** a PITR restore to a new instance with a login and an investigation view against it, and a full rebuild of the sandbox host from scratch.
+  - Measured RPO and RTO recorded in docs.md.
+- **Security risks:** Backups readable more widely than the database (KMS-encrypted, Backup vault access policy); restored copies left running with prod data (runbook deletes them).
+- **Dependencies:** 6.1, 6.2.
+
+#### 6.11 Rollback strategy
+- **Objective:** Any deploy can be undone quickly and safely, including its database changes.
+- **Steps:**
+  1. Images are immutable and tagged by git SHA. The current and previous tags are recorded in SSM, and `deploy.sh <previous-tag>` is the rollback.
+  2. **Migration policy, expand → contract:** every migration must work with the previous release's code (add before use, remove one release later). Destructive or narrowing changes need a reverse migration or are flagged one-way in the PR and the runbook. CI check: the previous release's tests run against the new schema.
+  3. **Known one-way data mapping:** rolling back `investigations.0003_per_test_results` maps `passed_with_preexisting_failures` and `inconclusive` to `failed` before narrowing `validation_status`, and drops `validation_report`; rolling forward doesn't restore them.
+  4. **In-flight investigations across a deploy:** pre-upgrade baselines have an empty `report_status` and are never used as evidence; the next attempt re-runs the baseline (may use one extra attempt).
+  5. Kill switches (6.7) as the first response to bad behaviour, before rolling back code.
+  6. Rollback drills: application only (same schema), and application plus reversible migration.
+- **Acceptance:**
+  - Both drills done; rollback of the application alone takes under 10 minutes.
+  - The CI expand/contract check runs on every PR with migrations.
+- **Security risks:** Rolling back to an image with known vulnerabilities (scan findings checked at rollback time); data loss from irreversible migrations (pre-migration snapshot).
+- **Dependencies:** 6.9, 6.10.
+
+#### 6.12 Private beta onboarding (stage 6B, after gate B)
+- **Objective:** A small group of invited users (D13) can install BuildFix on their own Python repositories, understand what it does with their code, and get help. Spend and risk stay bounded.
+- **Steps:**
+  1. **Gate B checklist:**
+     - 6.3 complete on the real sandbox host, including egress restrictions;
+     - 6.6 matrix and two-account checks pass;
+     - 6.8 alarms live;
+     - 6.10 restore rehearsed;
+     - a written threat model and security review (OWASP ASVS level 1 basics, dependency audit, IAM review), with findings fixed or accepted by the owner.
+  2. **Invitations:** `BUILDFIX_REGISTRATION=invite` with single-use invite codes tied to an email address; on acceptance, the GitHub account is added to the installation allowlist. Production App switched to public with the allowlist enforced (D12).
+  3. **What users agree to** (text owned by the owner):
+     - repository code, CI logs and excerpts are sent to OpenAI;
+     - what is stored and for how long (6.6);
+     - BuildFix only opens PRs and never merges;
+     - how to uninstall and request deletion.
+
+     Shown at sign-up and in Settings.
+  4. **Onboarding:**
+     - the existing first-run checklist;
+     - a "supported repositories" page (Python, pytest, GitHub Actions, size limits);
+     - a sample repository they can fork to see a fix happen.
+  5. **Limits per org:** investigations per day, concurrent runs, OpenAI token budget (6.6), and repository count.
+  6. **Support:** a feedback link on every investigation and PR card, a support email, and a weekly review of `inconclusive` and `unable_to_fix` results.
+  7. **Offboarding:** uninstall on GitHub soft-deactivates (existing); deletion on request within N days (6.6).
+  8. **Beta metrics:**
+     - full passes and partial fixes;
+     - inconclusive and unable-to-fix rates;
+     - time to PR;
+     - PR merge rate (from GitHub PR status);
+     - OpenAI cost per fix.
+- **Acceptance:**
+  - Gate B signed off by the owner.
+  - The first three invited users complete the journey on their own repositories.
+  - No cross-tenant access findings.
+  - Spend stays within D10 limits for two weeks.
+- **Security risks:**
+  - Running untrusted code (6.3 and the gate).
+  - A public App installable by anyone: the allowlist refuses unknown accounts, and refusals are logged and alarmed.
+  - Social engineering through invite codes: single use and expiring.
+  - Data-handling promises we can't keep: retention and deletion are tested.
+- **Dependencies:** 6.3, 6.4, 6.5, 6.6, 6.8, 6.10, 6.13; D9, D12, D13.
+
+#### 6.13 Go-live (stage 6A) and documentation
+- **Objective:** BuildFix runs on AWS for the owner's repositories, and the docs describe how to run, deploy, recover and roll it back.
+- **Steps:** First deploy through 6.9; the real journey on prod with the prod App and `buildfix-demo` (full pass and partial fix, as in the 2026-12-21 checks); README deploy section; `docs/runbooks.md`; SPEC §8; CLAUDE.md; docs.md entry.
+- **Acceptance:** The done-when list below.
+- **Security risks:** Shortcuts taken to go live (every 6A acceptance item must be checked; none waived without the owner's written OK).
+- **Dependencies:** 6.1–6.11.
+
+### Order
+1. **Local, no spend:** 6.7 → 6.5 (startup checks, render script) → 6.4 (allowlist) → 6.6 (matrix, quotas, retention) → 6.3 (S3 hand-off, queue results, proxy, `runsc` tests in a local VM) → 6.2 (Celery settings) → 6.9 (CI jobs, E2E) → 6.8 (logging).
+2. **With the owner's go-ahead (spend starts):**
+   1. 6.1 stack;
+   2. 6.2 data services;
+   3. 6.4 prod App (private);
+   4. 6.8 alarms;
+   5. 6.10 and 6.11 drills;
+   6. first deploy;
+   7. 6.13.
+3. **After stage 6A is stable for one week:** gate B → 6.12.
+
+### Decisions for the owner
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | AWS region, domain | Region closest to you and the beta users; a domain or subdomain you control |
+| D2 | IaC tool | CloudFormation (no extra tooling; AWS-native change sets). Terraform or CDK if you prefer them |
+| D3 | Network | Public subnets with locked-down SGs and no NAT (cheaper). Private subnets + NAT gateway if you want hosts without public IPs |
+| D4 | RDS size and availability | `db.t4g.small`, Single-AZ, PITR 14 days; Multi-AZ when beta usage justifies it |
+| D5 | Redis | ElastiCache (managed, TLS); a container on the app host is cheaper but unmanaged |
+| D6 | Edge | ALB + ACM + WAF |
+| D7 | Sandbox placement | Dedicated sandbox host from day one (moved from Phase 7) |
+| D8 | Sandbox results path | Through the agent queue; the sandbox host gets no database access |
+| D9 | Install-phase egress | Allowlist proxy (PyPI only), required for gate B; optional in 6A |
+| D10 | Budgets | Monthly AWS ceiling, OpenAI hard limit, per-org daily quotas, data retention N days, alert email |
+| D11 | Django admin in prod | Off; on only behind a WAF IP allowlist with staff MFA |
+| D12 | Prod App visibility | Private in 6A; public with the account allowlist in 6B |
+| D13 | Beta size | 3–10 invited users, Python + pytest repositories only |
+
+**Rough monthly cost (6A), on-demand, before free tier.** An order-of-magnitude estimate, not a quote:
+- two EC2 hosts (t3.medium + t3.large): about $90–100;
+- ALB: about $20;
+- RDS `db.t4g.small` with storage and backups: about $30–40;
+- ElastiCache `cache.t4g.micro`: about $12–15;
+- WAF, Secrets Manager, CloudWatch, GuardDuty, S3: about $20–40;
+- **total roughly $170–220**, plus OpenAI usage. Prices vary by region.
+
+### Done when
+**Stage 6A**
+- [ ] `https://<domain>` serves the UI through ALB + ACM; only 443/80 are open; no SSH; WAF rules active
+- [ ] RDS and ElastiCache use TLS only and are in private subnets; the app uses the `buildfix_app` role; migrations use `buildfix_migrate`
+- [ ] Repository code runs only on the sandbox host under `runsc`; all containment tests pass there; the sandbox host has no app secrets and no database access (checked)
+- [ ] Prod refuses to boot with unsafe config; registration is closed; installations outside the allowlist are refused (tests)
+- [ ] The endpoint matrix test covers every route and passes
+- [ ] The real journey works on prod with the prod App and `buildfix-demo` (full pass and partial fix)
+- [ ] A PITR restore and a sandbox host rebuild are rehearsed; RPO/RTO recorded
+- [ ] Every alarm has fired once in a test; budgets are set
+- [ ] A deploy and an automatic rollback each ran once through GitHub Actions; no AWS keys in GitHub
+- [ ] Automated E2E journey and frontend job green in CI
+- [ ] Runbooks, README, SPEC, CLAUDE.md and docs.md updated
+
+**Stage 6B**
+- [ ] Gate B signed off by the owner (threat model, security review, egress restriction, two-account isolation check)
+- [ ] Three invited users completed the journey on their own repositories; spend within limits for two weeks
 
 ---
 
-## Phase 7 — Hardening ⬜
+## Phase 7 — Hardening and scale ⬜
 
-**Goal:** safe enough to point at repositories we don't control.
+**Goal:** open BuildFix beyond a small private beta safely.
 
 **Tasks**
-- [ ] Sandbox review: a dedicated host plus gVisor, and egress limits for the install phase
-- [ ] Rate limits on the webhook; failure-handling review
-- [ ] Demo repository with seeded failures
-- [ ] Documentation pass
+- [ ] Per-job isolation stronger than one shared sandbox host: per-job microVMs (for example Firecracker) or one short-lived instance per job
+- [ ] Docker socket proxy limited to the calls the sandbox worker makes
+- [ ] Multi-AZ RDS; more than one app host behind the ALB; sandbox host pool sized by queue depth
+- [ ] Signed sandbox results bound to per-job credentials
+- [ ] Self-service sign-up with abuse controls; billing if needed
+- [ ] Demo repository with seeded failures; documentation pass
 
 ---
 
@@ -553,12 +976,6 @@ Before B: the App's installation is currently linked to the old dev organization
 | 2026-12-20 | 3 | Agent pauses (LangGraph interrupt) while a separate sandbox job runs; the result resumes it |
 | 2026-12-20 | 3 | Baseline run without the patch on attempt 1; if it passes, stop as `unable_to_fix` |
 | 2026-12-20 | 3 | One fresh container per run, size-capped tmpfs for `/work` and `/deps`, network removed before tests |
-| 2026-12-21 | 3 | Validation compares tests, not exit codes: `passed_with_preexisting_failures` when the claimed CI targets are fixed, nothing new fails and the remaining failures were already failing; `inconclusive` when the evidence isn't reliable. Never mapped to `passed` |
-| 2026-12-21 | 3 | ~~A new failure that passes on an isolated re-run doesn't block~~ Superseded after review: it makes the result `inconclusive` (flaky and order-dependent regressions can't be told apart), so no PR |
-| 2026-12-21 | 3 | `passed` needs the claimed targets reproduced in the baseline; with no targets, only when CI named no failing tests (`basis = whole_check`) |
-| 2026-12-21 | 3 | Patches may not add pytest hooks, `pytest_plugins`, or test-selection settings; a test that ran without the patch must still run with it |
-| 2026-12-21 | 3 | Migration `investigations/0003` is reversible: rolling back maps the new statuses to `failed` before narrowing the column |
-| 2026-12-21 | 3 | Dashboard `successful_fixes` now counts full passes only; partial fixes are `fixes_with_preexisting_failures` |
 | 2026-12-20 | 3 | `run_number` on ProposedFix/SandboxRun so manual retries keep history (deviation, SPEC updated) |
 | 2026-12-20 | 3 | Sandbox worker creates the `buildfix-sandbox` network itself; runner image flattened to drop inherited env |
 | 2026-12-20 | 3 | Patches are trimmed of blank context lines past the end of a file (model habit seen in the eval) |
@@ -571,10 +988,21 @@ Before B: the App's installation is currently linked to the old dev organization
 | 2026-12-20 | 4 | Added `GET /api/github/installations/` and `/{id}/repositories/` so a user can pick what to connect |
 | 2026-12-20 | 4 | Dev webhooks arrive through smee.io (owner's choice) via `scripts/smee_forward.py` (`make smee`), standard library only; the signature check stays strict |
 | 2026-12-20 | 5 | The E2E is the full user journey (owner's requirement). Automated in CI with a GitHub stub and a scripted LLM, both allowed only under `config.settings.e2e`; run once for real with the owner |
+| 2026-12-20 | 5 | Frontend copied one-to-one from the Claude Design export (`design.css` generated from it); mobile refinements added where the wireframes had none |
+| 2026-12-20 | 5 | Install callback redirects to `FRONTEND_URL/settings` with fixed codes only; `?format=json` keeps the API response |
+| 2026-12-21 | 5 | Phase closed after the real journey (PR #4, 43 s); automated E2E and the frontend CI job moved to Phase 6 (owner's call) |
+| 2026-12-21 | 3 | Validation compares tests, not exit codes: `passed_with_preexisting_failures` when the claimed CI targets are fixed, nothing new fails and the remaining failures were already failing; `inconclusive` when the evidence isn't reliable. Never mapped to `passed` |
+| 2026-12-21 | 3 | ~~A new failure that passes on an isolated re-run doesn't block~~ Superseded after review: it makes the result `inconclusive` (flaky and order-dependent regressions can't be told apart), so no PR |
+| 2026-12-21 | 3 | `passed` needs the claimed targets reproduced in the baseline; with no targets, only when CI named no failing tests (`basis = whole_check`) |
+| 2026-12-21 | 3 | Patches may not add pytest hooks, `pytest_plugins`, or test-selection settings; a test that ran without the patch must still run with it |
+| 2026-12-21 | 3 | Migration `investigations/0003` is reversible: rolling back maps the new statuses to `failed` before narrowing the column |
+| 2026-12-21 | 3 | Dashboard `successful_fixes` now counts full passes only; partial fixes are `fixes_with_preexisting_failures` |
+| 2026-12-21 | 6 | ~~Plan:~~ Superseded: one EC2 host + Compose; production limited to owner-controlled repos, enforced in code; S3 for backups only (logs stay in Postgres; SPEC updated) |
+| 2026-12-21 | 6 | Plan revised for AWS managed services (owner: "we will be using AWS services"): ALB + ACM + WAF, RDS PostgreSQL, ElastiCache, Secrets Manager, and a **dedicated sandbox host** with gVisor and no app secrets (moved from Phase 7). Two stages: 6A owner-only, 6B private beta behind a security gate |
 
 ## Open questions
 
 | Question | Needed by |
 |---|---|
-| Domain name and production GitHub App name | Phase 4 |
-| RDS from day one, or Postgres in Compose first? | Phase 6 |
+| Domain name and production GitHub App name | Phase 6 (D1, 6.11) |
+| RDS from day one, or Postgres in Compose first? | Phase 6 (D2) |

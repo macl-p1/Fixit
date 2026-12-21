@@ -216,3 +216,61 @@ def test_json_shapes_are_parsed_defensively(client: GitHubClient, mock: respx.Mo
         200, content=json.dumps(_run(head_repository=None))
     )
     assert client.get_workflow_run(77, REPO, 9).is_from_fork is False
+
+
+# -- least-privilege installation tokens (security hardening M1) -------------------------------
+
+
+def _token_requests(mock: respx.MockRouter) -> list[dict[str, object]]:
+    route = mock.routes[0]
+    return [json.loads(call.request.content or b"{}") for call in route.calls]
+
+
+def test_read_calls_get_a_read_only_token_for_one_repository(
+    client: GitHubClient, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{API}/repos/{REPO}/actions/runs/9").respond(200, json=_run())
+    client.get_workflow_run(77, REPO, 9)
+    assert _token_requests(mock) == [
+        {
+            "repositories": ["shop"],
+            "permissions": {"actions": "read", "contents": "read", "metadata": "read"},
+        }
+    ]
+
+
+def test_write_calls_get_a_separate_write_token_for_one_repository(
+    client: GitHubClient, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{API}/repos/{REPO}/actions/runs/9").respond(200, json=_run())
+    mock.post(f"{API}/repos/{REPO}/git/refs").respond(201, json={"ref": "refs/heads/buildfix/1-a"})
+    client.get_workflow_run(77, REPO, 9)
+    client.create_ref(77, REPO, branch="buildfix/1-abc", sha="a" * 40)
+    client.create_ref(77, REPO, branch="buildfix/1-abd", sha="a" * 40)
+    bodies = _token_requests(mock)
+    assert len(bodies) == 2  # one per scope, each cached
+    assert bodies[1] == {
+        "repositories": ["shop"],
+        "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write"},
+    }
+    assert "actions" not in bodies[1]["permissions"]  # type: ignore[operator]
+
+
+def test_listing_repositories_gets_a_metadata_only_token(
+    client: GitHubClient, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{API}/installation/repositories?per_page=100").respond(
+        200, json={"repositories": []}
+    )
+    client.list_installation_repositories(77)
+    assert _token_requests(mock) == [{"permissions": {"metadata": "read"}}]
+
+
+def test_token_scopes_never_include_other_repositories(
+    client: GitHubClient, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{API}/repos/acme/other/actions/runs/9").respond(200, json=_run())
+    mock.get(f"{API}/repos/{REPO}/actions/runs/9").respond(200, json=_run())
+    client.get_workflow_run(77, REPO, 9)
+    client.get_workflow_run(77, "acme/other", 9)
+    assert [b["repositories"] for b in _token_requests(mock)] == [["shop"], ["other"]]

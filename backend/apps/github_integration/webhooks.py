@@ -12,8 +12,10 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from apps.investigations.intake import intake_paused
 from apps.repositories.models import Repository
 
+from .allowlist import installation_allowed
 from .client import BOT_BRANCH_PREFIX
 from .models import GitHubInstallation
 
@@ -59,6 +61,11 @@ def handle_workflow_run(payload: dict[str, Any]) -> tuple[str, bool]:
         return "ignored: installation mismatch", False
     if repository.installation.suspended_at is not None:
         return "ignored: installation suspended", False
+    if not installation_allowed(repository.installation):
+        return "ignored: account not on the allowlist", False
+    paused, _ = intake_paused()
+    if paused:
+        return "ignored: intake paused", False
     if str(run.get("head_branch") or "").startswith(BOT_BRANCH_PREFIX):
         return "ignored: buildfix branch", False
     if (run.get("head_repository") or {}).get("id") != repository.github_repository_id:

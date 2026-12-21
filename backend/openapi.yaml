@@ -46,6 +46,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/User'
           description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/auth/logout/:
     post:
       operationId: auth_logout_create
@@ -418,7 +425,28 @@ paths:
               schema:
                 $ref: '#/components/schemas/InvestigationDetail'
           description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
         '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '503':
           content:
             application/json:
               schema:
@@ -766,7 +794,9 @@ components:
           type: string
           maxLength: 40
         status:
-          $ref: '#/components/schemas/InvestigationStatusEnum'
+          allOf:
+          - $ref: '#/components/schemas/InvestigationStatusEnum'
+          default: pending
         status_reason:
           type: string
           maxLength: 500
@@ -874,7 +904,9 @@ components:
           type: string
           maxLength: 40
         status:
-          $ref: '#/components/schemas/InvestigationStatusEnum'
+          allOf:
+          - $ref: '#/components/schemas/InvestigationStatusEnum'
+          default: pending
         status_reason:
           type: string
           maxLength: 500
@@ -1226,6 +1258,11 @@ components:
         last_name:
           type: string
           maxLength: 150
+        invite:
+          type: string
+          writeOnly: true
+          description: Invitation token (required while registration is invite-only).
+          maxLength: 200
       required:
       - email
       - password

@@ -177,6 +177,30 @@ def is_test_path(path: str) -> bool:
     )
 
 
+_MODE_LINE = re.compile(r"^(old mode|new mode|new file mode|deleted file mode) (\d+)\s*$", re.M)
+_INDEX_MODE = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+ (\d+)\s*$", re.M)
+_REGULAR = "100644"
+
+
+def _mode_problem(patch: str) -> str:
+    """Only regular, non-executable files may be added, changed or removed: no symlinks
+    (120000), submodules (160000), executable files or mode changes."""
+    for match in _MODE_LINE.finditer(patch):
+        kind, mode = match.group(1), match.group(2)
+        if kind in ("old mode", "new mode"):
+            return "file mode changes are not allowed"
+        if mode == "120000":
+            return "symlinks are not allowed"
+        if mode == "160000":
+            return "submodules are not allowed"
+        if kind == "new file mode" and mode != _REGULAR:
+            return f"new files must be regular files (mode {_REGULAR}), not {mode}"
+    for match in _INDEX_MODE.finditer(patch):
+        if match.group(1) in ("120000", "160000"):
+            return "symlinks and submodules can't be changed"
+    return ""
+
+
 def check_patch_rules(
     patch: str, *, max_files: int = 5, max_lines: int = 200, allow_ci: bool = False
 ) -> PatchCheck:
@@ -184,6 +208,9 @@ def check_patch_rules(
         return PatchCheck(False, "patch is empty")
     if "GIT binary patch" in patch or re.search(r"^Binary files ", patch, re.M):
         return PatchCheck(False, "binary changes are not allowed")
+    mode_problem = _mode_problem(patch)
+    if mode_problem:
+        return PatchCheck(False, mode_problem)
 
     files: list[str] = []
     deleted: list[str] = []

@@ -4,6 +4,91 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Security hardening: P0/P1 from the audit (2026-12-21)
+
+**Built** (from the read-only audit; owner-approved, including the new proxy container):
+- **Sandbox network (C1).** `buildfix-sandbox` is now a Compose-managed Docker `internal` network. Its only exit is `sandbox-proxy`, a new standard-library CONNECT-only proxy that allows `pypi.org` / `files.pythonhosted.org` on 443. It refuses IP literals, other hosts and ports, and plain HTTP, and any name that resolves to a non-global address. It connects to the address it validated, so DNS rebinding can't redirect it.
+  - The executor no longer creates networks. It refuses to run if the network is missing or not internal, the proxy setting is invalid, or the proxy can't be reached from inside the container before `pip` runs.
+  - Docker 29 internal networks were verified to block the gateway, published host ports, link-local addresses, the internet and external DNS.
+- **Dev stack.** Postgres and Redis are no longer published on the host. The API and UI bind to 127.0.0.1. Redis now needs a password. `make env` generates `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `SANDBOX_DB_PASSWORD`, `SANDBOX_WORKER_SECRET_KEY` and a real `DJANGO_SECRET_KEY` (`scripts/gen_secrets.py`, values never printed). Compose fails if any are missing. The local Postgres role's password was rotated, and the old non-internal network was removed.
+- **Sandbox worker (C2, code part).**
+  - Its own DB role, created by `manage.py setup_sandbox_db_role` (run by `make migrate`): `SELECT` on sandbox runs, `UPDATE` only on `RESULT_FIELDS`. `_save` now writes only those fields.
+  - Its own Django secret key.
+  - `SANDBOX_REQUIRED_RUNTIME`, which prod sets to `runsc` by default.
+  - Verified live: the real worker, running as `buildfix_sandbox`, ran a job (pip through the proxy, tests offline) and was denied reads of investigations and fixes.
+- **Beta gate (H1).** Invite-only registration (`Invitation` model, SHA-256 token hashes, single use, bound to one email, expiring; `manage.py create_invite`). The `GITHUB_ALLOWED_ACCOUNTS` allowlist covers logins and account ids; the new `GitHubInstallation.account_id` field supports the ids. It is checked at:
+  - the install callback;
+  - repository listing and connect;
+  - the webhook;
+  - investigation start and retry;
+  - the start of a queued agent run.
+- **Auth (H2).**
+  - `apps/core/client_ip.py`: X-Forwarded-For is trusted only from `TRUSTED_PROXY_NETWORKS`, using `TRUSTED_PROXY_COUNT` hops. Finding: Next.js passes a client-sent X-Forwarded-For through unchanged.
+  - The throttle class now uses this trusted client IP.
+  - Per-email login lockout (`LOGIN_FAILURE_LIMIT` / `LOGIN_FAILURE_WINDOW`). It applies across IPs and gives the same answer for unknown emails.
+- **Spend gate (H3)** (`apps/investigations/intake.py`):
+  - a pause switch (`IntakeSwitch` row, `manage.py intake pause|resume|status`, or `BUILDFIX_INTAKE_PAUSED`);
+  - one in-progress investigation per repository, enforced by the partial unique constraint `one_active_investigation_per_repository`;
+  - `BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY` (new investigations plus retries, rolling 24 hours).
+  - All three are checked with the org row `select_for_update`-locked, at creation and at retry. Queued investigations fail before any model call while paused or off the allowlist.
+- **GitHub tokens (M1).** Per-call installation tokens are scoped to one repository: `READ` (actions/contents/metadata), `WRITE` (contents + pull_requests, metadata read), `LIST` (metadata only). They are cached per scope.
+- **Admin and prod settings (M2).** `/admin/` exists only with `DJANGO_ADMIN_ENABLED` (dev on, prod off). `prod.py` raises `ImproperlyConfigured` for:
+  - a weak secret key;
+  - `*` hosts;
+  - open registration;
+  - a `*` allowlist;
+  - a non-`runsc` sandbox runtime;
+  - proxy hops set without proxy networks.
+- **Patch rules (L1).** Symlinks, submodules, executable new files and mode changes are rejected.
+- **Frontend.** The register page sends `?invite=`. There is a message for the `account_not_allowed` install error.
+
+**Changed from the spec/plan:** the egress proxy, previously postponed, lands now. It is our own small proxy rather than Squid: the standard library only, unit-tested in this repo, and it closes rebinding by connecting to the validated address. The sandbox-worker DB role and the runtime guard move forward from Phase 6. Retry now counts against the daily cap and is refused while another investigation of the same repository is active.
+
+**New:**
+- **Files:** `sandbox-images/egress-proxy/`, `scripts/gen_secrets.py`, `accounts/{invitations,lockout}.py`, `core/{client_ip,throttling}.py`, `github_integration/allowlist.py`, `investigations/intake.py`.
+- **Management commands:** `create_invite`, `intake`, `setup_sandbox_db_role`.
+- **Migrations:** `accounts 0002`, `github_integration 0003`, `investigations 0004`.
+- **Settings:** listed in `.env.example`.
+- **CI:** builds the proxy image.
+- No new dependencies.
+
+**Tests:**
+- New: `test_security_hardening.py` (45), `test_egress_proxy.py` (49), `test_db_role.py` (19, PostgreSQL), executor fail-closed tests (11), scoped-token tests (4), and 3 real-Docker network tests.
+- Backend on PostgreSQL 16.16: 815 passed, 0 skipped. SQLite: 795 passed, 20 skipped (PostgreSQL-only tests).
+- Docker: 14 passed. Frontend: 47 passed; ESLint and tsc clean.
+- ruff, format and mypy clean; migrations up to date; rollback and re-apply OK.
+
+---
+
+## Real GitHub check, run 2: target failure + unrelated failure (2026-12-21) — PASS
+
+- **Fix first:** `git apply --check --recount` broke multi-file patches written without `diff --git` lines (run 1). `patching.with_file_separators` now adds `diff --git` (plus `new file mode` / `deleted file mode` for `/dev/null`) before each bare file header, only for the `git apply` call; the stored patch is unchanged. Tests first; run 1's real patch now passes the check. Backend: 695 passed, 1 skipped.
+- **Scenario:** `macl-p1/buildfix-demo`, branch `e2e-preexisting-2` from `main`.
+  - Push 1, `f0577a9`, `[skip ci]`: the unrelated failure, an integration test that needs `ledger.internal.example` (never resolvable).
+  - Push 2, `ab278ac`: the target bug, `ROUND_HALF_EVEN` in `invoice_total`.
+- **CI run:** [50747379508](https://github.com/macl-p1/buildfix-demo/actions/runs/50747379508) failed with exactly `test_ledger_service_is_reachable` (gaierror) and `test_rounding_is_half_up`. The webhook was relayed by smee, got a 202, and created investigation #3.
+- **Diagnosis** (real `gpt-5.4-mini`, 7 requests): AssertionError at 0.98. The only target is `tests/test_totals.py::test_rounding_is_half_up` (the ledger test was left out), and the only affected file is `src/invoicing/totals.py`.
+- **Sandbox, attempt 1:**
+  - Baseline: exit 1, 2 of 5 failed (target AssertionError, ledger gaierror).
+  - Patched: exit 1, 1 of 5 failed (ledger, same `call`/`gaierror` fingerprint); the target passes.
+  - No new, changed or disappeared tests; no re-run was needed.
+- **Result:** `passed_with_preexisting_failures`, basis `targets`. [PR #5](https://github.com/macl-p1/buildfix-demo/pull/5), `buildfix/3-ab278ac` → `e2e-preexisting-2`, opened by the App and not merged. It changes only `totals.py`. The body opens with the warning and lists the target fixed and the ledger test remaining.
+- **PR CI:** [50747507896](https://github.com/macl-p1/buildfix-demo/actions/runs/50747507896) fails on the ledger test only, as the warning says. BuildFix ignored that run's webhook ("buildfix branch"), so no loop.
+
+---
+
+## Real GitHub check: target failure + unrelated failure (2026-12-21) — FAIL
+
+- **Setup:** `macl-p1/buildfix-demo`, new branch `e2e-preexisting` (`8becb6a`, from `main`). Two commits: an env-dependent test (`tests/test_settings.py`, expects `INVOICE_CURRENCY=EUR`, which CI doesn't set) and a real bug (`ROUND_HALF_EVEN` in `invoice_total`). CI run [50746667726](https://github.com/macl-p1/buildfix-demo/actions/runs/50746667726) failed with exactly those two tests.
+- **Webhook:** `workflow_run completed` relayed by smee and accepted (202). Investigation #2 was created; `buildfix-demo` had to be reconnected locally first (it was disconnected).
+- **Diagnosis** (real `gpt-5.4-mini`, 8 requests): AssertionError, confidence 0.99. It claimed **both** tests as targets and named `.github/workflows/ci.yml` as an affected file, planning to set `INVOICE_CURRENCY` in CI.
+- **Patches:** all 3 attempts fixed the rounding correctly in `totals.py` and also edited `ci.yml`. All 3 failed `git apply --check`, so `unable_to_fix`: no sandbox run, no PR.
+- **Bug found:** `git_apply_check` passes `--recount`. git's recount only stops a hunk at `@@` or `diff `, so in a multi-file patch without `diff --git` lines the next file's `--- a/…` header is counted as a removed line and the hunk can't match. Each file's hunk applies on its own. Earlier real runs only patched one file.
+- **Design gap found:** the model can't tell a pre-existing failure from a new one. The CI log of the failing commit shows both, and nothing tells it which failed before. An env-dependent test is also legitimately "fixable" by a CI change, which the sandbox can't validate.
+- **Safety held:** no PR, nothing merged, nothing pushed except the test branch.
+
+---
+
 ## Review fixes: test-failure diff (2026-12-21)
 
 A read-only review found 4 high, 4 medium and 4 low issues in the uncommitted diff engine. All are fixed, each with regression tests.
@@ -94,6 +179,44 @@ A read-only review found 4 high, 4 medium and 4 low issues in the uncommitted di
 - If a collection error stops the baseline early (pytest exit 2), the baseline can't vouch for anything. Such a run can still reach `passed` (the common ImportError case), but never `passed_with_preexisting_failures`.
 - CI test IDs come from pytest's `FAILED`/`ERROR` summary lines in the job log. IDs with spaces are cut there and end up unmatched, so the result is inconclusive.
 - (Superseded by the review fixes above: a new failure that passes alone is now inconclusive, never a PR.)
+
+---
+
+## Phase 5 — Frontend (2026-12-21)
+
+### What was done
+- **Next.js app** (`frontend/`, App Router, TypeScript strict, Tailwind) built one-to-one from the Claude Design export (`BuildFix AI wireframes.html`) and the BuildFix design system:
+  - `src/app/design.css` is generated from the export: the design tokens, the `.bf-*` component classes and the wireframes' `.pg-*` layout, copied as they are. Fonts (Geist, Geist Mono, Inter) are self-hosted from the export, one file per variable font.
+  - Pages: login and register, dashboard (with the first-run checklist), repositories, repository detail (status filter, disconnect), investigation detail, settings (GitHub install, connect/disconnect, account), 404.
+  - Investigation detail: live progress with the stage track, sandbox before/after proof, patch attempts with a hand-written diff view, root cause with confidence, earlier runs after a retry, failure log with "jump to first error", status timeline, details, agent steps, PR card, Retry.
+- **Data:** Next.js proxies `/api/*` to Django (same origin, session cookie + `X-CSRFToken`); typed client from `openapi.yaml` (`openapi-typescript` + `openapi-fetch`); TanStack Query polling every 3 s on a running investigation and 10 s on lists, stopping at a final status or an error.
+- **Safety in the UI:** untrusted text (logs, diffs, model output) is plain text only; external links go only to GitHub (`GitHubLink`); login's `next` accepts same-site paths only; owner/admin-only actions are locked for developers with a reason; CSP and security headers.
+- **Motion:** the design's motion system plus small additions with the same tokens (menus, timeline steps, changed values, patch tab switches, confidence bar, theme crossfade). Everything is off under reduced motion.
+- **Backend for the UI** (tests first): install callback redirects to `FRONTEND_URL/settings?github=installed|requested` or `?github_error=<fixed code>` (`?format=json` keeps the JSON response); `FRONTEND_URL` and `CSRF_TRUSTED_ORIGINS`; optional names on register; `investigation_count` and `latest_status` on repositories; `run_number` on investigations and fixes.
+- **Dev setup:** `frontend` service in Docker Compose (Node runs in `node:22-alpine`, nothing installed on the host); `make fe-install / fe-types / fe-lint / fe-test / fe-build`.
+
+### Verified
+- **Real journey with the owner** against real GitHub and OpenAI, on a freshly reset database: register → install the GitHub App → connect `buildfix-demo` → push a broken commit (`e2e-check`, `eda383f`) → watched live in the UI → [PR #4](https://github.com/macl-p1/buildfix-demo/pull/4) from `buildfix/1-eda383f` into `e2e-check`, not merged. AssertionError at 0.99 confidence, fixed on the first attempt; sandbox 4/4 failed without the fix, 4/4 passed with it; **43 s** from investigation start to PR.
+- Responsive check in the browser at 1440, 1024 and 390 px on every page: no horizontal overflow (code and logs scroll inside their blocks); sidebar becomes a rail at 1024 and a top bar below 640.
+- Performance: a finished investigation makes zero DOM changes over 5 s (no polling, no page-wide clock); a missing investigation is requested once; fonts down from 6 files to 3; production build ≈ 227 KB gzipped JS across all routes, 27 KB CSS.
+- Frontend: 37 Vitest tests (links and `next`, CSRF header, diff parsing, timeline, formatting, HTML in model output renders as text), ESLint and `tsc` clean, `next build` passes. Backend: 494 passed, 1 skipped; ruff and mypy clean.
+
+### What changed from the plan or the spec
+- **The automated E2E journey (GitHub stub + scripted LLM + Playwright) and the CI `frontend` job were not built.** The owner closed the phase after the real journey; both moved to Phase 6 (task 6.9). Retry and Disconnect from the UI are covered by that automated journey and haven't been clicked against a live run yet.
+- Mobile layouts for the dashboard, lists and filters were refined beyond the wireframes, which only specified the investigation page at 390 px.
+- Additions not in the wireframes: an account menu with theme toggle and sign out, and a "can't reach BuildFix" error state.
+- TypeScript 5.9 instead of the 7.x npm installed first: openapi-typescript and Next.js need TypeScript's JavaScript API, which 7.x (the native port) doesn't have.
+- A stray YouTube URL in the login wireframe was left out of the UI, and later removed from the export file itself.
+- Browser extensions such as Dark Reader add attributes to `<html>` before React hydrates: `suppressHydrationWarning` on `<html>` only, plus a `darkreader-lock` tag since the app has its own themes.
+
+### What's new
+- Files: `frontend/` (app, components, `lib/` with the API client, queries, status map, diff parser, formatting, link guards), `backend/tests/github/test_callback_redirect.py`, `backend/tests/test_frontend_fields.py`.
+- Settings: `FRONTEND_URL` (dev default `http://localhost:3000`), `DJANGO_CSRF_TRUSTED_ORIGINS` (defaults to `FRONTEND_URL`), `API_ORIGIN` and `NEXT_PUBLIC_GITHUB_WEB_URL` (frontend).
+- Commands: `make fe-install`, `fe-types`, `fe-lint`, `fe-test`, `fe-build`; `make up` now serves the UI at http://localhost:3000.
+- Dependencies (frontend, exact versions in `package.json`): Next.js 16.5, React 19.3, TanStack Query 5, openapi-fetch, Tailwind 4; dev: TypeScript 5.9, openapi-typescript, Vitest, Testing Library, jsdom, ESLint with the Next config.
+
+### Next: Phase 6 (Deployment and production readiness)
+Planned in PLAN.md, waiting for review. Nothing is deployed or purchased before the owner's go-ahead.
 
 ---
 

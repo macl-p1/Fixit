@@ -148,7 +148,7 @@ def test_completed_investigation_links_its_pr(auth_api: APIClient, world: dict[s
 
 def test_list_is_paginated(auth_api: APIClient, world: dict[str, Any]) -> None:
     for _ in range(3):
-        InvestigationFactory(repository=world["a"]["repo"])
+        InvestigationFactory(repository=world["a"]["repo"], status="completed")
     page = auth_api.get("/api/investigations/?page_size=2").json()
     assert len(page["results"]) == 2 and page["next"]
     rest = auth_api.get(page["next"]).json()

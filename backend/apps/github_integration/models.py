@@ -14,6 +14,7 @@ class GitHubInstallation(models.Model):
     )
     installation_id = models.BigIntegerField(unique=True)
     account_login = models.CharField(max_length=100)
+    account_id = models.BigIntegerField(null=True, blank=True)  # GitHub's id; survives renames
     account_type = models.CharField(max_length=20)  # "User" or "Organization"
     suspended_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -7,9 +7,15 @@ Only the sandbox worker imports this. Each run gets a fresh container:
 - size-capped tmpfs mounts for /work (the repo), /deps (the venv) and /tmp, which also act
   as the disk limit; no host mounts, no Docker socket, no devices;
 - a minimal environment with no credentials;
-- the network only while dependencies install; it is disconnected (and verified gone)
-  before the check runs; every command runs under ``timeout`` and a watchdog kills the
-  container if the overall deadline passes. The container is always removed.
+- while dependencies install, only an ``internal`` Docker network whose one way out is the
+  egress proxy (HTTPS CONNECT to PyPI only, see sandbox-images/egress-proxy). The network has
+  no route to the host, other networks, instance metadata or the internet; the executor
+  refuses to run if it isn't internal, and refuses to install if the proxy can't be reached
+  (fail closed). The network is disconnected (and verified gone) before the check runs;
+- every command runs under ``timeout`` and a watchdog kills the container if the overall
+  deadline passes. The container is always removed;
+- if a runtime is required (``SANDBOX_REQUIRED_RUNTIME``, e.g. gVisor's ``runsc``), the run
+  is refused unless that runtime is configured and registered with Docker.
 
 This is not a complete security boundary for arbitrary untrusted code (see SPEC §3.6).
 """
@@ -17,10 +23,12 @@ This is not a complete security boundary for arbitrary untrusted code (see SPEC 
 import contextlib
 import logging
 import math
+import re
 import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any
 
 from django.conf import settings
@@ -73,6 +81,8 @@ class SandboxLimits:
     deps_size: str
     install_timeout: int
     test_timeout: int
+    proxy: str = ""  # host:port of the egress proxy on the sandbox network
+    required_runtime: str = ""  # refuse to run unless the runtime is exactly this
 
     @classmethod
     def from_settings(cls) -> "SandboxLimits":
@@ -87,6 +97,8 @@ class SandboxLimits:
             deps_size=settings.SANDBOX_DEPS_SIZE,
             install_timeout=int(settings.SANDBOX_INSTALL_TIMEOUT),
             test_timeout=int(settings.SANDBOX_TEST_TIMEOUT),
+            proxy=str(settings.SANDBOX_PROXY),
+            required_runtime=str(settings.SANDBOX_REQUIRED_RUNTIME),
         )
 
 
@@ -149,6 +161,36 @@ def container_options(limits: SandboxLimits, labels: dict[str, str]) -> dict[str
     return options
 
 
+class SandboxUnavailable(Exception):
+    """A required security control is missing: the run is refused (fail closed)."""
+
+
+_PROXY = re.compile(r"^(?P<host>[A-Za-z0-9][A-Za-z0-9.-]{0,252}):(?P<port>[0-9]{1,5})$")
+# Run inside the container before installing: can the egress proxy be reached at all?
+_PROXY_PROBE = (
+    "import socket,sys\n"
+    "socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5).close()\n"
+)
+
+
+def install_environment(proxy: str) -> dict[str, str]:
+    """The install step's environment: everything goes through the egress proxy."""
+    url = f"http://{proxy}"
+    return {
+        **ENVIRONMENT,
+        "HTTPS_PROXY": url,
+        "HTTP_PROXY": url,
+        "https_proxy": url,
+        "http_proxy": url,
+        "NO_PROXY": "",
+        "PIP_INDEX_URL": "https://pypi.org/simple",
+    }
+
+
+def _uses_network(install: list[list[str]]) -> bool:
+    return any("pip" in PurePosixPath(cmd[0]).name for cmd in install if cmd)
+
+
 def _timed_out(code: int, elapsed: float, timeout: int) -> bool:
     return code == 124 or (code in _TIMEOUT_EXIT_CODES and elapsed >= timeout)
 
@@ -185,7 +227,11 @@ class DockerExecutor:
         container = None
         watchdog: threading.Timer | None = None
         try:
-            self._ensure_network()
+            try:
+                self._preflight()
+            except SandboxUnavailable as exc:
+                result.error = f"sandbox unavailable: {exc}"
+                return result
             container = self.client.containers.create(
                 **container_options(self.limits, {"buildfix.job": job.label})
             )
@@ -198,12 +244,20 @@ class DockerExecutor:
             container.start()
             self._upload(container, job.archive)
 
+            if _uses_network(job.install) and not self._proxy_reachable(container):
+                result.error = (
+                    "sandbox unavailable: the egress proxy can't be reached from the sandbox "
+                    "network; refusing to install"
+                )
+                return result
+
             result.phase = "install"
+            env = install_environment(self.limits.proxy)
             budget_end = time.monotonic() + self.limits.install_timeout
             for command in job.install:
                 remaining = max(1, math.ceil(budget_end - time.monotonic()))
                 began = time.monotonic()
-                code, text = self._exec(container, command, remaining)
+                code, text = self._exec(container, command, remaining, env=env)
                 output.append(f"$ {' '.join(command)}\n{text}")
                 if code != 0:
                     result.exit_code = code
@@ -260,18 +314,54 @@ class DockerExecutor:
 
     # -- helpers ----------------------------------------------------------------------------
 
-    def _ensure_network(self) -> None:
-        name = self.limits.network
+    def _preflight(self) -> None:
+        """Refuse to run unless the required runtime, the internal network and the proxy
+        setting are all in place. Nothing is created here: a missing network is an error,
+        never something to improvise (an ordinary bridge network would have internet and
+        host access)."""
+        limits = self.limits
+        if limits.required_runtime:
+            if limits.runtime != limits.required_runtime:
+                raise SandboxUnavailable(
+                    f"runtime {limits.runtime or 'runc'!r} configured, "
+                    f"{limits.required_runtime!r} required"
+                )
+            runtimes = (self.client.info() or {}).get("Runtimes") or {}
+            if limits.required_runtime not in runtimes:
+                raise SandboxUnavailable(
+                    f"Docker has no {limits.required_runtime!r} runtime registered"
+                )
+        name = limits.network
         # Docker's name filter matches partial names, so compare exactly.
-        if not any(net.name == name for net in self.client.networks.list(names=[name])):
-            self.client.networks.create(name, driver="bridge", labels={"buildfix.sandbox": "1"})
+        matches = [n for n in self.client.networks.list(names=[name]) if n.name == name]
+        if not matches:
+            raise SandboxUnavailable(f"sandbox network {name!r} does not exist")
+        attrs = getattr(matches[0], "attrs", None) or {}
+        if attrs.get("Internal") is not True:
+            raise SandboxUnavailable(f"sandbox network {name!r} is not an internal network")
+        if not _PROXY.match(limits.proxy or ""):
+            raise SandboxUnavailable("no valid egress proxy (SANDBOX_PROXY host:port) is set")
 
-    def _exec(self, container: Any, argv: list[str], timeout: int) -> tuple[int, str]:
+    def _proxy_reachable(self, container: Any) -> bool:
+        match = _PROXY.match(self.limits.proxy)
+        if match is None:
+            return False
+        argv = ["python", "-I", "-c", _PROXY_PROBE, match["host"], match["port"]]
+        code, _ = self._exec(container, argv, 15)
+        return code == 0
+
+    def _exec(
+        self, container: Any, argv: list[str], timeout: int, env: dict[str, str] | None = None
+    ) -> tuple[int, str]:
         """Run one command under ``timeout``. Exit 124 = timed out; 137 is a kill (timeout's
         -k, or the OOM killer); callers decide which using the elapsed time."""
         wrapped = ["timeout", "-k", str(_KILL_GRACE_SECONDS), str(timeout), *argv]
         exec_id = self.client.api.exec_create(
-            container.id, wrapped, user=SANDBOX_USER, workdir="/work", environment=ENVIRONMENT
+            container.id,
+            wrapped,
+            user=SANDBOX_USER,
+            workdir="/work",
+            environment=env if env is not None else ENVIRONMENT,
         )["Id"]
         buffer = bytearray()
         for chunk in self.client.api.exec_start(exec_id, stream=True):

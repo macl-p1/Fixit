@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, transaction
 
+from apps.github_integration.allowlist import installation_allowed
 from apps.github_integration.client import (
     BOT_BRANCH_PREFIX,
     InstallationInfo,
@@ -14,6 +15,7 @@ from apps.github_integration.client import (
     WorkflowRun,
 )
 from apps.github_integration.models import GitHubInstallation
+from apps.investigations.intake import IntakeRefused, check_intake, intake_paused
 from apps.investigations.models import Investigation
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import FINAL_STATUSES, transition
@@ -90,23 +92,35 @@ def start_for_repository(
         repository.installation.installation_id, repository.full_name, run_id
     )
     _check_run(run)
+    existing = Investigation.objects.filter(repository=repository, workflow_run_id=run.id).first()
+    if existing is not None:  # redelivery: nothing new starts, nothing is counted
+        return existing
+    try:
+        check_intake(repository)  # pause, allowlist, one active per repo, daily cap (locked)
+    except IntakeRefused as exc:
+        raise InvestigationRejected(str(exc)) from exc
     try:
         with transaction.atomic():
-            investigation, created = Investigation.objects.get_or_create(
+            investigation = Investigation.objects.create(
                 repository=repository,
                 workflow_run_id=run.id,
-                defaults={
-                    "run_attempt": run.run_attempt,
-                    "workflow_name": run.name,
-                    "branch": run.head_branch,
-                    "commit_sha": run.head_sha,
-                },
+                run_attempt=run.run_attempt,
+                workflow_name=run.name,
+                branch=run.head_branch,
+                commit_sha=run.head_sha,
             )
-    except IntegrityError:  # a concurrent delivery created it first
-        investigation, created = (
-            Investigation.objects.get(repository=repository, workflow_run_id=run.id),
-            False,
-        )
+            created = True
+    except IntegrityError as exc:
+        # A concurrent delivery created this run's investigation first, or another
+        # investigation became active in the meantime (one_active_investigation_per_repository).
+        same_run = Investigation.objects.filter(
+            repository=repository, workflow_run_id=run.id
+        ).first()
+        if same_run is None:
+            raise InvestigationRejected(
+                "BuildFix is already working on another failure in this repository."
+            ) from exc
+        investigation, created = same_run, False
 
     if created and enqueue:
         from .tasks import run_investigation
@@ -114,6 +128,24 @@ def start_for_repository(
         pk = investigation.pk
         transaction.on_commit(lambda: run_investigation.delay(pk))
     return investigation
+
+
+def _refuse_fresh_start(investigation_id: int) -> str:
+    """A queued investigation that hasn't started yet doesn't start while intake is paused or
+    its account is off the allowlist (in-flight ones finish). Empty string = go ahead."""
+    investigation = (
+        Investigation.objects.select_related("repository__installation")
+        .filter(pk=investigation_id)
+        .first()
+    )
+    if investigation is None or investigation.status != S.PENDING:
+        return ""
+    paused, reason = intake_paused()
+    if paused:
+        return f"Not started: BuildFix is paused. {reason}".strip()
+    if not installation_allowed(investigation.repository.installation):
+        return "Not started: the repository's GitHub account isn't on the allowlist."
+    return ""
 
 
 def mark_failed(investigation_id: int, reason: str) -> None:
@@ -124,6 +156,10 @@ def mark_failed(investigation_id: int, reason: str) -> None:
 
 def execute_investigation(investigation_id: int) -> dict[str, Any]:
     """Run or resume the agent. Configuration problems fail the investigation visibly."""
+    refusal = _refuse_fresh_start(investigation_id)
+    if refusal:
+        mark_failed(investigation_id, refusal)
+        return {"status": S.FAILED}
     try:
         deps = default_deps()
     except ImproperlyConfigured as exc:
