@@ -532,6 +532,10 @@ Owner's decisions: a key is **individual or organization-scoped, chosen by the u
 - [x] Frontend: Settings "OpenAI API key" card; "Paid with …" on the investigation page
 - [ ] Production: put `BYOK_ENCRYPTION_KEY` in Secrets Manager (S8); key rotation for it (re-encrypt rows) is not built yet
 
+## Field test on public repositories 📝 (planned, before Phase 6 deploys)
+
+Forked public Python projects, 15 failure scenarios in six batches, a scorecard, and targets to reach before going to AWS (zero sandbox escapes, zero wrong PRs). Details: [field-test-plan.md](field-test-plan.md).
+
 ## Phase 6 — Deployment and production readiness on AWS 📝 (planned; waiting for the owner's review)
 
 **Goal:** BuildFix running on AWS behind HTTPS, first for the owner's own repositories (stage 6A), then for a small invited private beta (stage 6B). Backups must have been restored, alarms must have fired in a test, rollbacks must have been rehearsed, and spend must have a hard ceiling.
