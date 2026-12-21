@@ -4,6 +4,43 @@ One entry per phase: what was built, what changed from [SPEC.md](SPEC.md) / [PLA
 
 ---
 
+## Phase 6.3 · S4 sandbox-runner (2026-12-21)
+
+**Built** (test-first): `backend/sandbox_runner/`, the process that will run on the dedicated sandbox host (`python -m sandbox_runner [--once | --check-config]`). Nothing starts it yet: the Compose cut-over is S5, and `SANDBOX_DISPATCH` still defaults to `celery`.
+- **No app side at all:**
+  - Its own `sandbox_runner/settings.py` holds only the sandbox limits: no database, cache, Celery or secrets. It stays out of the `config` package because that package's `__init__` loads Celery.
+  - A subprocess test checks that importing the runner and loading its settings brings in no `django.db`, Celery, investigations or agent nodes, OpenAI or boto3.
+- **Environment allowlist:** it refuses to start (exit 2) if any of these are set:
+  - database, Postgres or Redis settings, Celery, OpenAI or Anthropic, GitHub, Django (other than its own settings module), AWS, Smee;
+  - anything named like a secret (`SECRET`, `PASSWORD`, `TOKEN`, `API_KEY`, `PRIVATE_KEY`, `CREDENTIAL`, `ACCESS_KEY`).
+
+  The error names the variables and never their values. The runner key (its only secret) comes from a 0600 file or `BUILDFIX_RUNNER_KEY` and never appears in `repr` or logs.
+- **URLs:** the API URL must be `https` (http only with `BUILDFIX_RUNNER_ALLOW_HTTP=1`). The API URL and archive origins must be plain origins.
+- **API client** (`api.py`, stdlib only):
+  - the key goes only to the API origin, with no redirects and no environment proxies;
+  - responses are capped at 1 MB;
+  - the claim's shape is checked (types, label format, SHA-256, size);
+  - statuses map to: nothing to do, lease lost, stop and complain, or retry later.
+- **Loop** (`runner.py`):
+  - **Per job:** a heartbeat thread from the moment it's claimed; download and verify (a bad archive becomes a setup-error result and never runs); run the **unchanged `DockerExecutor`** (a crash becomes `runner error: <type>`); post the result, retrying transient failures until `post_retry_seconds`. A rejected result isn't retried. A lost lease stops the job's containers (`buildfix.job=<label>`) and posts nothing.
+  - **Between jobs:** claims only while fewer than `concurrency` jobs run; waits `poll_seconds` when idle; exponential backoff to `max_backoff_seconds` on transient errors, straight to the cap on fatal ones (such as a revoked key).
+  - **Shutdown and startup:** on SIGTERM or SIGINT it finishes running jobs before exiting. At startup it runs the executor's preflight (exit 3 on failure) and sweeps leftover `buildfix.sandbox=1` containers.
+- **Settings** (env): `BUILDFIX_API_URL`, `BUILDFIX_RUNNER_KEY_FILE`/`BUILDFIX_RUNNER_KEY`, `BUILDFIX_ARCHIVE_ORIGINS` (default: the API origin; S3's origin in production), `BUILDFIX_RUNNER_CONCURRENCY` (1–8), `…_POLL_SECONDS`, `…_MAX_BACKOFF_SECONDS`, `…_HEARTBEAT_SECONDS` (5–240, under the lease), `…_MAX_ARCHIVE_BYTES`, `…_POST_RETRY_SECONDS`, `…_SWEEP`, `…_ALLOW_HTTP`, plus the usual `SANDBOX_*` limits.
+
+**Changed from the plan:** the plan put runner settings under `config/settings/`. They're in `sandbox_runner/settings.py` instead, so the `config` package (and with it Celery) never loads. The "Compose integration test" moves to S5 with the Compose service. The end-to-end check here runs the real runner against a live test server instead, including with real Docker.
+
+**New:** `backend/sandbox_runner/{__init__,__main__,api,config,runner,settings}.py`; `tests/runner/` (95 tests); one Docker test. No new dependencies, no migrations, no API changes (OpenAPI unchanged).
+
+**Tests:**
+- Config: 40, including the forbidden-variable cases, key-file permissions, the CLI exiting 2 without leaking values, and the no-database-layer subprocess check.
+- API client: 32, including a real-urllib redirect test (the key isn't forwarded), oversized responses, and an unreachable API.
+- Loop: 18 — the happy path, bad archive, executor crash, heartbeats, lost lease, retry, give-up and drop on posting, backoff sequence, concurrency cap, graceful stop, sweep, and no secrets in logs.
+- Live end to end: 5 — the real client and downloader against a live server: a finished run; a runner killed mid-run is recovered once; lost twice ends as "sandbox host lost"; an archive tampered with after the claim is reported and not run; a revoked key gets 401.
+- **Real Docker:** the runner with the real `DockerExecutor` against the live API (install, check, per-test results, no leftover containers) passes under runc and gVisor.
+- Backend on PostgreSQL 16: 1149 passed, 0 skipped. SQLite: 1126 passed, 23 skipped (PostgreSQL-only). `make test-docker`: 17/17 (58 s). `make test-docker-runsc`: 17/17 (115 s). ruff, mypy, migrations check, `git diff --check` clean.
+
+---
+
 ## Phase 6.3 · S3 archive hand-off through signed URLs (2026-12-21)
 
 **Built** (test-first): the runner no longer needs the shared folder. Still off until `SANDBOX_DISPATCH=runner`; the Celery sandbox worker reads local files as before.

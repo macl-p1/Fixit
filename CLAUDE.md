@@ -30,6 +30,8 @@ backend/                    Django project (uv-managed, Python 3.12)
                             handoff.py (archive storage: local signed URLs / S3 version-pinned),
                             archive_download.py (runner-side verified download, stdlib only)
   tests/                    pytest suite + factories.py
+  sandbox_runner/           Phase 6.3 sandbox-runner for the sandbox host: no DB/Celery/app settings,
+                            refuses app secrets in its env; wraps the unchanged DockerExecutor
 sandbox-images/             runner image(s) for the sandbox (python3.12/) and the PyPI-only egress
                             proxy (egress-proxy/) that is the sandbox network's only way out
 frontend/                   Next.js (Phase 5)
@@ -55,6 +57,7 @@ make openapi       # regenerate backend/openapi.yaml
 make sandbox-image # build buildfix-sandbox:py3.12 (Phase 3)
 make test-docker   # build the image, run the Docker containment tests (-m docker)
 make test-docker-runsc  # the same tests with runner containers under gVisor (needs runsc registered)
+cd backend && uv run python -m sandbox_runner --check-config   # validate a runner environment
 make eval          # agent vs evals/fixtures: dry run; ARGS="--yes [--sandbox]" = REAL OpenAI calls (ask first)
 make investigate REPO=owner/name RUN=<run-id> ORG=<org-id>   # real failed run (needs App + key)
 make fe-install / fe-types / fe-lint / fe-test / fe-build     # frontend, in a node:22-alpine container

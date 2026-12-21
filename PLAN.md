@@ -663,7 +663,8 @@ Each task lists its **objective**, **steps**, **acceptance criteria**, **securit
   - [x] S1 job API: runner keys, claim/heartbeat, leases, SKIP LOCKED, baseline-first ordering, app-side `known_failures` (2026-12-21)
   - [x] S2 result validation + resume: strict schema, lease checks, re-redaction, resume once per attempt (2026-12-21)
   - [x] S3 storage hand-off: signed URLs (local) / version-pinned presigned GETs (S3), verified runner download (2026-12-21)
-  - [ ] S4 sandbox-runner · [ ] S5 dev cut-over · [ ] S7–S9 host, AWS, real-host tests
+  - [x] S4 sandbox-runner: standalone process, env allowlist, heartbeat/retry/backoff, startup sweep, verified downloads (2026-12-21)
+  - [ ] S5 dev cut-over · [ ] S7–S9 host, AWS, real-host tests
 
 #### 6.4 GitHub App and webhook security
 - **Objective:** A production GitHub App with least privilege, webhooks that can't be forged, replayed or used to flood us, and installations limited to accounts we allow.

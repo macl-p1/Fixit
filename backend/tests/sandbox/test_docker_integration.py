@@ -564,3 +564,65 @@ def test_runs_under_the_requested_runtime(docker_client) -> None:  # type: ignor
     )
     result = run(docker_client, {"test_runtime.py": test})
     assert result.error == "" and result.exit_code == 0, result.output
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sandbox_runner_end_to_end_with_the_real_executor(  # type: ignore[no-untyped-def]
+    docker_client, live_server, tmp_path, monkeypatch
+) -> None:
+    """Phase 6.3 S4: the runner process path for real. The app (live test server) hands a run
+    out over HTTP; the runner downloads and verifies the archive, runs it with the real
+    DockerExecutor (under BUILDFIX_TEST_RUNTIME), heartbeats, and posts per-test results."""
+    from django.test import override_settings
+
+    from apps.sandbox_service import leases
+    from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
+    from apps.sandbox_service.runner_auth import create_runner_key
+    from apps.sandbox_service.services import write_archive
+    from sandbox_runner.api import RunnerApi
+    from sandbox_runner.config import RunnerConfig
+    from sandbox_runner.runner import Runner
+    from tests.factories import InvestigationFactory
+
+    monkeypatch.setattr(leases, "resume_agent", lambda _id: None)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "test_calc.py").write_text(
+        "def test_ok():\n    assert 1 + 1 == 2\n\ndef test_bad():\n    assert 1 + 1 == 3\n"
+    )
+    with override_settings(
+        SHARED_WORKSPACE_DIR=str(tmp_path / "shared"),
+        SANDBOX_DISPATCH="runner",
+        SANDBOX_RUNNER_CONCURRENCY=1,
+    ):
+        inv = InvestigationFactory()
+        run_row = SandboxRun.objects.create(
+            investigation=inv,
+            run_number=1,
+            attempt_number=1,
+            kind=RunKind.BASELINE,
+            archive=write_archive(root, investigation_id=inv.pk, run_number=1, label="baseline"),
+            check_command=["python", "-m", "pytest", "-q"],
+            install_commands=VENV,
+        )
+        _, key = create_runner_key("docker-e2e")
+        config = RunnerConfig(
+            api_url=live_server.url,
+            key=key,
+            archive_origins=(live_server.url,),
+            poll_seconds=0.1,
+            heartbeat_seconds=5,
+            post_retry_seconds=10,
+            allow_http=True,
+        )
+        executor = DockerExecutor(client=docker_client, limits=LIMITS)
+        runner = Runner(config, RunnerApi(live_server.url, key, timeout=30), executor)
+        assert runner.poll_once() is True
+
+    run_row.refresh_from_db()
+    assert run_row.status == RunStatus.FINISHED, run_row.error
+    assert run_row.install_ok is True and run_row.exit_code == 1
+    assert run_row.report_status == "ok"
+    assert run_row.failing_node_ids() == ["test_calc.py::test_bad"]
+    leftovers = docker_client.containers.list(all=True, filters={"label": "buildfix.sandbox=1"})
+    assert leftovers == []
