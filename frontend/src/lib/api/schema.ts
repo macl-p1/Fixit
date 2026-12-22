@@ -592,6 +592,8 @@ export interface components {
             readonly id: number;
             readonly scope: components["schemas"]["ScopeEnum"];
             readonly organization: components["schemas"]["OrganizationRef"] | null;
+            readonly provider: components["schemas"]["ProviderEnum"];
+            readonly model: string;
             readonly display: string;
             readonly created_by: string;
             /** Format: date-time */
@@ -716,6 +718,12 @@ export interface components {
             /** Format: date-time */
             readonly created_at: string;
         };
+        /**
+         * @description * `openai` - OpenAI
+         *     * `openrouter` - OpenRouter
+         * @enum {string}
+         */
+        ProviderEnum: "openai" | "openrouter";
         PullRequest: {
             readonly id: number;
             readonly investigation: number;
@@ -825,6 +833,10 @@ export interface components {
             scope: components["schemas"]["ScopeEnum"];
             organization?: number | null;
             api_key: string;
+            /** @default openai */
+            provider: components["schemas"]["ProviderEnum"];
+            /** @description OpenRouter only: the model ID, e.g. z-ai/glm-5.3:free (default). */
+            model?: string;
         };
         /**
          * @description * `organization` - Organization

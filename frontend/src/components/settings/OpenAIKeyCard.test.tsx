@@ -42,6 +42,8 @@ function key(overrides: Partial<Schemas["LLMKey"]>): Schemas["LLMKey"] {
     last_checked_at: "2026-12-20T10:00:00Z",
     last_error: "",
     can_manage: true,
+    provider: "openai",
+    model: "",
     ...overrides,
   };
 }
@@ -94,7 +96,7 @@ describe("OpenAIKeyCard", () => {
     render(<OpenAIKeyCard user={user("owner")} />);
     fireEvent.change(screen.getByPlaceholderText("sk-…"), { target: { value: ` ${KEY} ` } });
     fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-    expect(save.mutate).toHaveBeenCalledWith({ scope: "personal", api_key: KEY }, expect.anything());
+    expect(save.mutate).toHaveBeenCalledWith({ scope: "personal", api_key: KEY, provider: "openai" }, expect.anything());
   });
 
   it("saves an organization key for the chosen organization", () => {
@@ -103,7 +105,7 @@ describe("OpenAIKeyCard", () => {
     fireEvent.change(screen.getByPlaceholderText("sk-…"), { target: { value: KEY } });
     fireEvent.click(screen.getByRole("button", { name: "Save key" }));
     expect(save.mutate).toHaveBeenCalledWith(
-      { scope: "organization", api_key: KEY, organization: 7 },
+      { scope: "organization", api_key: KEY, organization: 7, provider: "openai" },
       expect.anything(),
     );
   });
@@ -135,5 +137,32 @@ describe("OpenAIKeyCard", () => {
     expect(remove.mutate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
     expect(remove.mutate).toHaveBeenCalledWith(1, expect.anything());
+  });
+
+  it("lets you choose OpenRouter with a model, and sends both", () => {
+    render(<OpenAIKeyCard user={user("owner")} />);
+    fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));
+    const model = screen.getByLabelText("OpenRouter model") as HTMLInputElement;
+    expect(model.value).toBe("z-ai/glm-5.3:free");
+    const input = screen.getByPlaceholderText("sk-or-…");
+    fireEvent.change(input, { target: { value: KEY } });
+    expect(screen.getByText(/doesn't look like an OpenRouter API key/)).toBeInTheDocument();
+    const orKey = "sk-or-v1-" + "ab12".repeat(16);
+    fireEvent.change(input, { target: { value: orKey } });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(save.mutate).toHaveBeenCalledWith(
+      { scope: "personal", api_key: orKey, provider: "openrouter", model: "z-ai/glm-5.3:free" },
+      expect.anything(),
+    );
+  });
+
+  it("shows which provider and model a saved key uses", () => {
+    listData = {
+      keys: [key({ provider: "openrouter", model: "z-ai/glm-5.3:free", display: "sk-or-…ab12" })],
+      platform_key_available: true,
+    };
+    render(<OpenAIKeyCard user={user("owner")} />);
+    const list = screen.getByLabelText("Saved keys");
+    expect(within(list).getByText("OpenRouter · z-ai/glm-5.3:free")).toBeInTheDocument();
   });
 });

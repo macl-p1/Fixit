@@ -24,9 +24,15 @@ from apps.investigations.models import Investigation
 from apps.organizations.models import Organization
 
 from .crypto import KeyDecryptError, decrypt, encrypt
-from .models import KeyScope, LLMKey
+from .models import KeyScope, LLMKey, Provider
 
 _KEY_SHAPE = re.compile(r"sk-[A-Za-z0-9_-]{20,200}")
+_OPENROUTER_PREFIX = "sk-or-"
+# "author/model" with an optional ":variant", e.g. "z-ai/glm-5.3:free".
+_MODEL_ID = re.compile(
+    r"[a-z0-9][a-z0-9._-]{0,60}/[A-Za-z0-9][A-Za-z0-9._-]{0,100}(?::[a-z0-9-]{1,30})?"
+)
+_PROVIDER_NAMES = {Provider.OPENAI: "OpenAI", Provider.OPENROUTER: "OpenRouter"}
 
 
 class InvalidKey(ValueError):
@@ -45,11 +51,34 @@ class KeyUnusable(Exception):
     """The chosen stored key can't be used for a run (it fails the run, no fallback)."""
 
 
-def normalize(api_key: str) -> str:
+def normalize(api_key: str, provider: str = Provider.OPENAI) -> str:
     value = (api_key or "").strip()
+    if provider == Provider.OPENROUTER:
+        if not (_KEY_SHAPE.fullmatch(value) and value.startswith(_OPENROUTER_PREFIX)):
+            raise InvalidKey(
+                "That doesn't look like an OpenRouter API key (it should start with sk-or-)."
+            )
+        return value
     if not _KEY_SHAPE.fullmatch(value):
         raise InvalidKey("That doesn't look like an OpenAI API key (it should start with sk-).")
+    if value.startswith(_OPENROUTER_PREFIX):
+        raise InvalidKey("That's an OpenRouter key: choose OpenRouter as the provider.")
     return value
+
+
+def normalize_model(model: str, provider: str) -> str:
+    """The model a key's runs use: OpenAI keys use BUILDFIX_LLM_MODEL (stored as ""); an
+    OpenRouter key needs an "author/model[:variant]" ID, defaulting to OPENROUTER_DEFAULT_MODEL."""
+    if provider != Provider.OPENROUTER:
+        return ""
+    value = (model or "").strip() or str(settings.OPENROUTER_DEFAULT_MODEL)
+    if len(value) > 200 or not _MODEL_ID.fullmatch(value):
+        raise InvalidKey("That doesn't look like an OpenRouter model ID (like z-ai/glm-5.3:free).")
+    return value
+
+
+def provider_name(provider: str) -> str:
+    return _PROVIDER_NAMES.get(Provider(provider), "OpenAI") if provider else "OpenAI"
 
 
 def openai_check(api_key: str, model: str) -> None:
@@ -75,8 +104,43 @@ def openai_check(api_key: str, model: str) -> None:
         raise KeyCheckFailed(f"OpenAI returned {exc.status_code} for this key.") from None
 
 
+def openrouter_check(api_key: str, model: str) -> None:
+    """One free request: does OpenRouter accept this key? (``GET /key`` describes the key.)
+    The model ID is only checked for shape; a wrong one fails the first run clearly."""
+    import openai
+
+    client = openai.OpenAI(
+        api_key=api_key, base_url=settings.OPENROUTER_BASE_URL, max_retries=1, timeout=15.0
+    )
+    try:
+        client.get("/key", cast_to=object)
+    except openai.AuthenticationError:
+        raise KeyCheckFailed("OpenRouter rejected this key (401).") from None
+    except openai.PermissionDeniedError:
+        raise KeyCheckFailed("OpenRouter refused this key (403).") from None
+    except openai.RateLimitError:
+        raise KeyCheckFailed("OpenRouter says this key is rate-limited (429).") from None
+    except openai.APIConnectionError:
+        raise KeyUnverified("Couldn't reach OpenRouter to check the key. Try again.") from None
+    except openai.APIStatusError as exc:
+        raise KeyCheckFailed(f"OpenRouter returned {exc.status_code} for this key.") from None
+
+
+def check_key(provider: str, api_key: str, model: str) -> None:
+    if provider == Provider.OPENROUTER:
+        openrouter_check(api_key, model)
+    else:
+        openai_check(api_key, settings.BUILDFIX_LLM_MODEL)
+
+
 def store_key(
-    *, actor: User, scope: str, organization: Organization | None, api_key: str
+    *,
+    actor: User,
+    scope: str,
+    organization: Organization | None,
+    api_key: str,
+    provider: str = Provider.OPENAI,
+    model: str = "",
 ) -> LLMKey:
     """Encrypt and store (or replace) a key that has already been normalized and checked."""
     lookup: dict[str, Any]
@@ -93,6 +157,8 @@ def store_key(
             row = LLMKey(scope=scope, **lookup)
         row.ciphertext = encrypt(api_key, owner)
         row.last4 = api_key[-4:]
+        row.provider = provider
+        row.model = model
         row.created_by = actor
         row.last_checked_at = timezone.now()
         row.last_error = ""
@@ -100,17 +166,33 @@ def store_key(
     return row
 
 
-def save_key(*, actor: User, scope: str, organization: Organization | None, api_key: str) -> LLMKey:
-    """Check with OpenAI, then store. Nothing is stored if the check fails."""
-    value = normalize(api_key)
-    openai_check(value, settings.BUILDFIX_LLM_MODEL)
-    return store_key(actor=actor, scope=scope, organization=organization, api_key=value)
+def save_key(
+    *,
+    actor: User,
+    scope: str,
+    organization: Organization | None,
+    api_key: str,
+    provider: str = Provider.OPENAI,
+    model: str = "",
+) -> LLMKey:
+    """Check with the provider, then store. Nothing is stored if the check fails."""
+    value = normalize(api_key, provider)
+    chosen = normalize_model(model, provider)
+    check_key(provider, value, chosen)
+    return store_key(
+        actor=actor,
+        scope=scope,
+        organization=organization,
+        api_key=value,
+        provider=provider,
+        model=chosen,
+    )
 
 
 def recheck(row: LLMKey) -> LLMKey:
     """Check a stored key again; records the outcome on the row (never the key)."""
     try:
-        openai_check(decrypt(row.ciphertext, row.owner_label), settings.BUILDFIX_LLM_MODEL)
+        check_key(row.provider, decrypt(row.ciphertext, row.owner_label), row.model)
         row.last_error = ""
     except KeyCheckFailed as exc:
         row.last_error = str(exc)[:300]
@@ -136,6 +218,8 @@ class ResolvedKey:
     row_id: int | None = None
     user_id: int | None = None
     label: str = "BuildFix's OpenAI key"
+    provider: str = Provider.OPENAI
+    model: str = ""  # "" = BUILDFIX_LLM_MODEL
 
 
 def resolve_for(investigation: Investigation) -> ResolvedKey:
@@ -148,14 +232,15 @@ def resolve_for(investigation: Investigation) -> ResolvedKey:
         personal = LLMKey.objects.filter(
             scope=KeyScope.PERSONAL, user_id=investigation.started_by_id
         ).first()
-        candidates.append((personal, LLMKeySource.PERSONAL, "your OpenAI key"))
+        candidates.append((personal, LLMKeySource.PERSONAL, "your {provider} key"))
     org_key = LLMKey.objects.filter(
         scope=KeyScope.ORGANIZATION, organization_id=investigation.repository.organization_id
     ).first()
-    candidates.append((org_key, LLMKeySource.ORGANIZATION, "the organization's OpenAI key"))
-    for row, source, label in candidates:
+    candidates.append((org_key, LLMKeySource.ORGANIZATION, "the organization's {provider} key"))
+    for row, source, template in candidates:
         if row is None:
             continue
+        label = template.format(provider=provider_name(row.provider))
         try:
             api_key = decrypt(row.ciphertext, row.owner_label)
         except KeyDecryptError:
@@ -168,5 +253,7 @@ def resolve_for(investigation: Investigation) -> ResolvedKey:
             row_id=row.pk,
             user_id=row.user_id,
             label=label,
+            provider=row.provider,
+            model=row.model,
         )
     return ResolvedKey(source=LLMKeySource.PLATFORM, api_key=settings.OPENAI_API_KEY)

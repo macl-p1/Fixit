@@ -1092,6 +1092,13 @@ components:
           - $ref: '#/components/schemas/OrganizationRef'
           nullable: true
           readOnly: true
+        provider:
+          allOf:
+          - $ref: '#/components/schemas/ProviderEnum'
+          readOnly: true
+        model:
+          type: string
+          readOnly: true
         display:
           type: string
           readOnly: true
@@ -1125,7 +1132,9 @@ components:
       - id
       - last_checked_at
       - last_error
+      - model
       - organization
+      - provider
       - scope
       - updated_at
     LLMKeyList:
@@ -1339,6 +1348,14 @@ components:
       - attempt_number
       - created_at
       - id
+    ProviderEnum:
+      enum:
+      - openai
+      - openrouter
+      type: string
+      description: |-
+        * `openai` - OpenAI
+        * `openrouter` - OpenRouter
     PullRequest:
       type: object
       properties:
@@ -1641,6 +1658,14 @@ components:
           type: string
           writeOnly: true
           maxLength: 400
+        provider:
+          allOf:
+          - $ref: '#/components/schemas/ProviderEnum'
+          default: openai
+        model:
+          type: string
+          description: 'OpenRouter only: the model ID, e.g. z-ai/glm-5.3:free (default).'
+          maxLength: 200
       required:
       - api_key
       - scope

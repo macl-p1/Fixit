@@ -990,3 +990,18 @@ The field test (`field-test/scorecard.md`) found these on a real repository; eac
 - **Environment-only failures (S7).** After a workflow or `conftest.py` refusal, the retry feedback tells the model to fix only what code can fix, and every later attempt in that run keeps getting that guidance (state `environment_refused`), also after a sandbox failure. The validation policy lets a claimed target that fails exactly as before (known exception, file untouched) stay as a remaining failure when another target is fixed. It's reported as `targets_not_fixed` in the PR ("Failures the fix leaves as they were") and on the dashboard.
 
 Backend 1542 passed on PostgreSQL 16 and 1538 on SQLite; frontend 64 passed.
+
+## Feature: OpenRouter keys (2026-12-22)
+
+Settings' key card (now "AI provider key") lets a user or organization add an **OpenRouter** key instead of an OpenAI one, with a model ID (default `z-ai/glm-5.3:free`).
+- `LLMKey.provider` (`openai` | `openrouter`) and `LLMKey.model` (migration `llm_keys.0002`).
+- `services`: `normalize(key, provider)` (OpenRouter keys start `sk-or-`; an OpenRouter key pasted as OpenAI is refused with a hint), `normalize_model`, `openrouter_check` (`GET /api/v1/key`, free), `check_key`. `ResolvedKey` carries provider and model; labels say which provider.
+- `runner.default_deps` builds the run's client with `base_url=https://openrouter.ai/api/v1` and the key's model; `OpenAIClient` gains `base_url` and drops the OpenAI-only `include` for other bases.
+- Settings: `OPENROUTER_BASE_URL`, `OPENROUTER_DEFAULT_MODEL`.
+- Frontend: provider radio, model field (OpenRouter only), provider-specific key shapes and hints, a privacy note, and the provider and model on saved keys. "Paid with" now says "API key".
+
+No new dependency. Tests: 13 backend (`test_openrouter.py`), 4 frontend. Backend 1560 passed on PostgreSQL 16, 1556 on SQLite; frontend 67 passed.
+
+## OpenRouter: waiting out rate limits (2026-12-22)
+
+Free OpenRouter models answer 429 ("Provider returned error") often. For runs paid by an OpenRouter key, `OpenAIClient` now waits and retries: what `Retry-After` asks (at most 120 s), or 15 s, 30 s, 60 s, then 90 s, within one budget for the whole run (`OPENROUTER_RATE_LIMIT_WAIT_SECONDS`, default 300; keep it well under `AGENT_TIMEOUT_SECONDS`). An `insufficient_quota` 429 is never waited on; OpenAI keys are unchanged. API errors now name the provider ("OpenRouter API error 429"). Tests: 5 client tests (growing pauses, Retry-After honoured and capped, shared budget then failure, no wait for exhausted credit, none for OpenAI) and the run wiring. Field test: GLM 5.3 free completed a run with the waits (S7 run 9).

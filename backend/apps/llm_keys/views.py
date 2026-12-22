@@ -27,7 +27,7 @@ from apps.organizations.models import Organization, OrganizationMember
 from apps.organizations.services import ADMIN_ROLES, organization_ids_for
 
 from . import services
-from .models import KeyScope, LLMKey
+from .models import KeyScope, LLMKey, Provider
 
 
 class OrganizationRefSerializer(serializers.Serializer[Any]):
@@ -47,6 +47,8 @@ class LLMKeySerializer(serializers.ModelSerializer[LLMKey]):
             "id",
             "scope",
             "organization",
+            "provider",
+            "model",
             "display",
             "created_by",
             "created_at",
@@ -78,6 +80,13 @@ class SaveKeySerializer(serializers.Serializer[Any]):
     organization = serializers.IntegerField(required=False, allow_null=True)
     api_key = serializers.CharField(
         write_only=True, max_length=400, trim_whitespace=True, style={"input_type": "password"}
+    )
+    provider = serializers.ChoiceField(choices=Provider.choices, default=Provider.OPENAI)
+    model = serializers.CharField(
+        max_length=200,
+        required=False,
+        allow_blank=True,
+        help_text="OpenRouter only: the model ID, e.g. z-ai/glm-5.3:free (default).",
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -178,7 +187,12 @@ class LLMKeyListView(_KeyView):
                 )
         try:
             row = services.save_key(
-                actor=user, scope=data["scope"], organization=organization, api_key=data["api_key"]
+                actor=user,
+                scope=data["scope"],
+                organization=organization,
+                api_key=data["api_key"],
+                provider=data["provider"],
+                model=data.get("model", ""),
             )
         except services.InvalidKey as exc:
             return Response({"detail": str(exc), "code": "invalid_key"}, status=400)

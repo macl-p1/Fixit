@@ -279,3 +279,114 @@ def test_output_budget_is_configurable() -> None:
     client, sent = make_client([_response([_message(ANSWER)])], max_output_tokens=48_000)
     client.structured(system="S", user="U", schema=Answer, effort="low")
     assert sent[0]["max_output_tokens"] == 48_000
+
+
+def test_errors_name_openrouter_when_the_client_points_there() -> None:
+    from apps.agent_service.llm.base import LLMError
+
+    sent: list[Any] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.url)
+        return httpx2.Response(400, json={"error": {"message": "bad"}})
+
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    client = OpenAIClient(
+        api_key="sk-or-v1-x",
+        model="z-ai/glm-5.3:free",
+        http_client=http,
+        base_url="https://openrouter.ai/api/v1",
+        max_retries=0,
+    )
+    with pytest.raises(LLMError, match=r"^OpenRouter API error 400"):
+        client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert str(sent[0]).startswith("https://openrouter.ai/api/v1/")
+
+
+# -- OpenRouter: patience on 429 (owner's choice, 2026-12-22) ----------------------------------------
+
+
+def _limited_client(
+    replies: list[tuple[int, dict[str, Any], dict[str, str]]], budget: float
+) -> tuple[OpenAIClient, list[float]]:
+    queue = list(replies)
+    slept: list[float] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        status, body, headers = queue.pop(0)
+        return httpx2.Response(status, json=body, headers=headers)
+
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    client = OpenAIClient(
+        api_key="sk-or-v1-x",
+        model="z-ai/glm-5.3:free",
+        http_client=http,
+        base_url="https://openrouter.ai/api/v1",
+        max_retries=0,
+        rate_limit_wait_budget=budget,
+        sleep=slept.append,
+    )
+    return client, slept
+
+
+LIMITED = (429, {"error": {"message": "Provider returned error", "code": 429}}, {})
+OK = (200, _response([_message(ANSWER)]), {})
+
+
+def test_openrouter_waits_out_429s_with_growing_pauses() -> None:
+    client, slept = _limited_client([LIMITED, LIMITED, OK], budget=300)
+    result = client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert result.value.error_type == "ImportError"
+    assert slept == [15, 30]
+
+
+def test_retry_after_is_honoured_and_capped() -> None:
+    client, slept = _limited_client(
+        [
+            (429, {"error": {"message": "slow down"}}, {"retry-after": "7"}),
+            (429, {"error": {"message": "slow down"}}, {"retry-after": "9999"}),
+            OK,
+        ],
+        budget=300,
+    )
+    client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert slept == [7, 120]
+
+
+def test_the_wait_budget_is_shared_by_the_whole_run_and_then_it_fails() -> None:
+    from apps.agent_service.llm.base import LLMError
+
+    client, slept = _limited_client([LIMITED] * 10, budget=50)
+    with pytest.raises(LLMError, match="429"):
+        client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert sum(slept) <= 50
+    assert slept == [15, 30, 5]  # the last pause is what is left of the budget
+
+
+def test_exhausted_credit_is_never_waited_on() -> None:
+    from apps.agent_service.llm.base import LLMError
+
+    quota = (429, {"error": {"message": "no credit", "code": "insufficient_quota"}}, {})
+    client, slept = _limited_client([quota, OK], budget=300)
+    with pytest.raises(LLMError):
+        client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert slept == []
+
+
+def test_openai_clients_do_not_wait() -> None:
+    from apps.agent_service.llm.base import LLMError
+
+    queue = [LIMITED, OK]
+    slept: list[float] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        status, body, headers = queue.pop(0)
+        return httpx2.Response(status, json=body, headers=headers)
+
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    client = OpenAIClient(
+        api_key="sk-test", model="gpt-test", http_client=http, max_retries=0, sleep=slept.append
+    )
+    with pytest.raises(LLMError, match="OpenAI API error 429"):
+        client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert slept == []

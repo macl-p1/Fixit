@@ -54,8 +54,18 @@ def default_deps(key: "ResolvedKey | None" = None) -> AgentDeps:
     user_key = key is not None and key.row_id is not None
     llm = openai_client.OpenAIClient(
         api_key=api_key,
-        model=settings.BUILDFIX_LLM_MODEL,
+        model=(key.model if key is not None and key.model else settings.BUILDFIX_LLM_MODEL),
+        base_url=(
+            settings.OPENROUTER_BASE_URL
+            if key is not None and key.provider == "openrouter"
+            else None
+        ),
         max_output_tokens=settings.BUILDFIX_LLM_MAX_OUTPUT_TOKENS,
+        rate_limit_wait_budget=(
+            settings.OPENROUTER_RATE_LIMIT_WAIT_SECONDS
+            if key is not None and key.provider == "openrouter"
+            else 0
+        ),
         key_label=key.label if user_key and key is not None else None,
         on_key_error=(
             partial(record_failure, key.row_id)

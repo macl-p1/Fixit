@@ -198,6 +198,13 @@ BUILDFIX_ALLOW_WORKFLOW_CHANGES = env.bool("BUILDFIX_ALLOW_WORKFLOW_CHANGES", de
 BUILDFIX_AUTO_RETRIES = env.int("BUILDFIX_AUTO_RETRIES", default=3)
 # Output budget per model call; reasoning tokens count against it (field test 2026-12-22).
 BUILDFIX_LLM_MAX_OUTPUT_TOKENS = env.int("BUILDFIX_LLM_MAX_OUTPUT_TOKENS", default=32_000)
+# OpenRouter (user-supplied keys only): its OpenAI-compatible Responses API and the model a key
+# uses when none is chosen.
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_DEFAULT_MODEL = env("OPENROUTER_DEFAULT_MODEL", default="z-ai/glm-5.3:free")
+# Seconds one run may spend waiting out OpenRouter 429s (free models throttle hard). Keep it
+# well under AGENT_TIMEOUT_SECONDS. 0 = never wait.
+OPENROUTER_RATE_LIMIT_WAIT_SECONDS = env.int("OPENROUTER_RATE_LIMIT_WAIT_SECONDS", default=300)
 BUILDFIX_AUTO_RETRY_DELAY_SECONDS = env.int("BUILDFIX_AUTO_RETRY_DELAY_SECONDS", default=30)
 
 # Agent runtime (PLAN Phase 2)

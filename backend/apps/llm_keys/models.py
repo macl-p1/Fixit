@@ -10,6 +10,11 @@ class KeyScope(models.TextChoices):
     PERSONAL = "personal", "Individual"
 
 
+class Provider(models.TextChoices):
+    OPENAI = "openai", "OpenAI"
+    OPENROUTER = "openrouter", "OpenRouter"
+
+
 class LLMKey(models.Model):
     """An OpenAI API key a user brought. Only AES-256-GCM ciphertext is stored (crypto.py),
     bound to its owner; the plaintext is never stored, returned, logged or put in agent state.
@@ -31,7 +36,10 @@ class LLMKey(models.Model):
         blank=True,
         related_name="llm_keys",
     )
-    provider = models.CharField(max_length=16, default="openai")
+    provider = models.CharField(max_length=16, choices=Provider.choices, default=Provider.OPENAI)
+    # OpenRouter only: the model ID runs use (e.g. "z-ai/glm-5.3:free"). OpenAI keys use
+    # BUILDFIX_LLM_MODEL.
+    model = models.CharField(max_length=200, blank=True)
     ciphertext = models.BinaryField()
     last4 = models.CharField(max_length=4)
     created_by = models.ForeignKey(
@@ -80,4 +88,5 @@ class LLMKey(models.Model):
 
     @property
     def display(self) -> str:
-        return f"sk-…{self.last4}"
+        prefix = "sk-or-…" if self.provider == Provider.OPENROUTER else "sk-…"
+        return f"{prefix}{self.last4}"

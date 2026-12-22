@@ -7,7 +7,15 @@ import { Icon } from "@/components/Icon";
 import { ErrorBanner, LoadingBlock } from "@/components/States";
 import type { Schemas } from "@/lib/api/client";
 import { day, dateTime } from "@/lib/format";
-import { looksLikeOpenAIKey, manageableOrganizations, scopeLabel } from "@/lib/llmKeys";
+import {
+  DEFAULT_OPENROUTER_MODEL,
+  looksLikeKey,
+  looksLikeModelId,
+  manageableOrganizations,
+  providerLabel,
+  scopeLabel,
+  type Provider,
+} from "@/lib/llmKeys";
 import { useCheckLLMKey, useDeleteLLMKey, useLLMKeys, useSaveLLMKey } from "@/lib/queries";
 
 type Scope = Schemas["ScopeEnum"];
@@ -25,12 +33,17 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
   const [scope, setScope] = useState<Scope>("personal");
   const [organization, setOrganization] = useState<number | undefined>(orgs[0]?.id);
   const [value, setValue] = useState("");
+  const [provider, setProvider] = useState<Provider>("openai");
+  const [model, setModel] = useState(DEFAULT_OPENROUTER_MODEL);
   const [confirm, setConfirm] = useState<Schemas["LLMKey"] | null>(null);
 
   const keys = list.data?.keys ?? [];
-  const valid = looksLikeOpenAIKey(value);
+  const openrouter = provider === "openrouter";
+  const valid = looksLikeKey(value, provider);
+  const modelOk = !openrouter || looksLikeModelId(model);
   const orgScope = scope === "organization";
-  const canSubmit = valid && !save.isPending && (!orgScope || organization !== undefined);
+  const canSubmit = valid && modelOk && !save.isPending && (!orgScope || organization !== undefined);
+  const providerName = openrouter ? "OpenRouter" : "OpenAI";
   const replacing = keys.find((k) =>
     orgScope ? k.scope === "organization" && k.organization?.id === organization : k.scope === "personal",
   );
@@ -38,11 +51,12 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
   return (
     <section className="bf-card" aria-labelledby="ai-h">
       <div className="bf-card-head">
-        <h2 id="ai-h" className="bf-h">OpenAI API key</h2>
+        <h2 id="ai-h" className="bf-h">AI provider key</h2>
         <span className="bf-cap">Optional</span>
       </div>
       <p className="bf-cap" style={{ color: "var(--ink)", margin: "0 0 12px" }}>
-        BuildFix uses its own OpenAI key unless you add yours. An <b>organization</b> key pays for every
+        BuildFix uses its own OpenAI key unless you add yours, from <b>OpenAI</b> or <b>OpenRouter</b> (any
+        model it offers, free ones included). An <b>organization</b> key pays for every
         investigation in that organization; an <b>individual</b> key pays for the investigations you retry
         yourself, and comes first. If a chosen key is rejected, the investigation stops and says so: BuildFix
         never switches to another key. Keys are stored encrypted and are never shown again.
@@ -67,6 +81,7 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <span className="bf-chip" data-testid="key-display">{k.display}</span>
                   <span className="bf-badge bf-badge-neutral">{scopeLabel(k)}</span>
+                  <span className="bf-badge bf-badge-neutral">{providerLabel(k)}</span>
                 </div>
                 <div className="bf-cap" style={{ marginTop: 4 }}>
                   Added {day(k.updated_at, true)}
@@ -103,12 +118,18 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
       ) : null}
 
       <form
-        aria-label="Add an OpenAI key"
+        aria-label="Add an API key"
         onSubmit={(e) => {
           e.preventDefault();
           if (!canSubmit) return;
           save.mutate(
-            { scope, api_key: value.trim(), ...(orgScope ? { organization } : {}) },
+            {
+              scope,
+              api_key: value.trim(),
+              ...(orgScope ? { organization } : {}),
+              provider,
+              ...(openrouter ? { model: model.trim() } : {}),
+            },
             { onSuccess: () => setValue("") },
           );
         }}
@@ -150,23 +171,63 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
             Only an organization&apos;s owners and admins can set its key.
           </p>
         ) : null}
+        <fieldset style={{ border: 0, padding: 0, margin: "0 0 12px", display: "flex", gap: 16, flexWrap: "wrap" }}>
+          <legend className="bf-label" style={{ marginBottom: 6 }}>Provider</legend>
+          <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <input type="radio" name="provider" value="openai" checked={!openrouter} onChange={() => setProvider("openai")} />
+            OpenAI
+          </label>
+          <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <input type="radio" name="provider" value="openrouter" checked={openrouter} onChange={() => setProvider("openrouter")} />
+            OpenRouter
+          </label>
+        </fieldset>
+        {openrouter ? (
+          <>
+            <label className="bf-field" style={{ maxWidth: 520, marginBottom: 12 }}>
+              <span className="bf-label">Model</span>
+              <input
+                className="bf-input"
+                aria-label="OpenRouter model"
+                spellCheck={false}
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                aria-invalid={!modelOk}
+              />
+              <span className="bf-hint">
+                {modelOk
+                  ? "An OpenRouter model ID. Free models are rate-limited, and their providers may keep what you send."
+                  : "That doesn't look like an OpenRouter model ID (like z-ai/glm-5.3:free)."}
+              </span>
+            </label>
+            <div className="bf-banner bf-banner-warning" role="note" style={{ marginBottom: 12 }}>
+              <Icon name="alert" size={18} />
+              <div className="bf-cap" style={{ color: "var(--ink)" }}>
+                Runs paid by this key send your repository&apos;s code and CI logs to the model OpenRouter routes to.
+                Check your OpenRouter privacy settings, especially for free models.
+              </div>
+            </div>
+          </>
+        ) : null}
         <label className="bf-field" style={{ maxWidth: 520 }}>
-          <span className="bf-label">{replacing ? "Replace the key" : "OpenAI API key"}</span>
+          <span className="bf-label">{replacing ? "Replace the key" : `${providerName} API key`}</span>
           <input
             className="bf-input"
             type="password"
             name="openai-api-key"
             autoComplete="off"
             spellCheck={false}
-            placeholder="sk-…"
+            placeholder={openrouter ? "sk-or-…" : "sk-…"}
             value={value}
             onChange={(e) => setValue(e.target.value)}
             aria-invalid={value !== "" && !valid}
           />
           <span className="bf-hint">
             {value !== "" && !valid
-              ? "That doesn't look like an OpenAI API key (it starts with sk-)."
-              : "BuildFix checks it with OpenAI before saving (this costs no tokens)."}
+              ? openrouter
+                ? "That doesn't look like an OpenRouter API key (it starts with sk-or-)."
+                : "That doesn't look like an OpenAI API key (it starts with sk-, not sk-or-)."
+              : `BuildFix checks it with ${providerName} before saving (this costs no tokens).`}
           </span>
         </label>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 12, marginTop: 12 }}>

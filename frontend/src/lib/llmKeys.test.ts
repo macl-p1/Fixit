@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "./api/client";
-import { keyUsedText, looksLikeOpenAIKey, manageableOrganizations, scopeLabel } from "./llmKeys";
+import { keyUsedText, looksLikeKey, looksLikeOpenAIKey, manageableOrganizations, scopeLabel } from "./llmKeys";
 
 describe("looksLikeOpenAIKey", () => {
   it("accepts OpenAI-shaped keys, trimmed", () => {
@@ -22,10 +22,10 @@ describe("keyUsedText", () => {
     expect(keyUsedText({ kind: "", name: "", user: "" })).toBe("");
     expect(keyUsedText({ kind: "platform", name: "BuildFix's key", user: "" })).toBe("BuildFix's OpenAI key");
     expect(keyUsedText({ kind: "organization", name: "Organization key", user: "" })).toBe(
-      "the organization's OpenAI key",
+      "the organization's API key",
     );
     expect(keyUsedText({ kind: "personal", name: "Individual key", user: "ana@example.com" })).toBe(
-      "ana@example.com's OpenAI key",
+      "ana@example.com's API key",
     );
   });
 });
@@ -51,5 +51,17 @@ describe("scopeLabel", () => {
     expect(scopeLabel({ ...base, scope: "organization", organization: { id: 1, name: "Acme" } })).toBe(
       "Organization · Acme",
     );
+  });
+});
+
+
+describe("looksLikeKey", () => {
+  it("checks the shape for the chosen provider", () => {
+    const openai = "sk-proj-" + "Zz9".repeat(15);
+    const openrouter = "sk-or-v1-" + "ab12".repeat(16);
+    expect(looksLikeKey(openai, "openai")).toBe(true);
+    expect(looksLikeKey(openrouter, "openai")).toBe(false);
+    expect(looksLikeKey(openrouter, "openrouter")).toBe(true);
+    expect(looksLikeKey(openai, "openrouter")).toBe(false);
   });
 });
