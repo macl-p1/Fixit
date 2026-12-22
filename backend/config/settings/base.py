@@ -193,6 +193,10 @@ BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY = env.int("BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY",
 # audit_1 H3: patches may change .github/workflows/ only when this is on. A pushed workflow
 # change runs with the repository's secrets before review; keep it off unless you accept that.
 BUILDFIX_ALLOW_WORKFLOW_CHANGES = env.bool("BUILDFIX_ALLOW_WORKFLOW_CHANGES", default=False)
+# Automatic restarts of a run that failed from a transient error (0 = off). Each goes through
+# the intake gate; unable_to_fix and permanent errors are final (agent_service/retry_policy.py).
+BUILDFIX_AUTO_RETRIES = env.int("BUILDFIX_AUTO_RETRIES", default=3)
+BUILDFIX_AUTO_RETRY_DELAY_SECONDS = env.int("BUILDFIX_AUTO_RETRY_DELAY_SECONDS", default=30)
 
 # Agent runtime (PLAN Phase 2)
 AGENT_MAX_TOOL_CALLS = env.int("AGENT_MAX_TOOL_CALLS", default=15)

@@ -23,4 +23,9 @@ def finalize_investigation(state: AgentState, ctx: NodeContext) -> dict[str, Any
     if path and Path(path).exists():
         Workspace(Path(path)).cleanup()
     ctx.summary = f"{target}: {reason[:200]}"
+    if target == S.FAILED and state.get("retryable"):
+        from apps.agent_service.services import schedule_auto_retry
+
+        if schedule_auto_retry(inv.pk, reason):
+            ctx.summary += " (automatic retry scheduled)"
     return {"final_status": target}

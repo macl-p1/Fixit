@@ -227,7 +227,11 @@ def evaluate_validation(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     for run in (baseline, patched):
         if run is not None and run.status == RunStatus.ERROR:
             ctx.summary = f"sandbox error: {run.error[:150]}"
-            return {"final_status": S.FAILED, "status_reason": f"Sandbox error: {run.error}"[:500]}
+            return {
+                "final_status": S.FAILED,
+                "status_reason": f"Sandbox error: {run.error}"[:500],
+                "retryable": True,
+            }
 
     if baseline is not None:
         if not baseline.install_ok:

@@ -32,6 +32,7 @@ from .nodes.pull_request import create_pull_request
 from .nodes.root_cause import identify_root_cause
 from .nodes.validate import apply_patch, evaluate_validation, validate_patch
 from .redact import redact
+from .retry_policy import is_transient
 from .state import AgentState
 from .workspace import WorkspaceError
 
@@ -86,7 +87,11 @@ def recorded(name: str, fn: NodeFn, deps: AgentDeps) -> Callable[[AgentState], d
             logger.exception("agent node %s failed for investigation %s", name, investigation.pk)
             execution.status = ExecutionStatus.FAILED
             execution.error = redact(f"{type(exc).__name__}: {exc}")[:2000]
-            update = {"final_status": S.FAILED, "status_reason": _safe_reason(name, exc)}
+            update = {
+                "final_status": S.FAILED,
+                "status_reason": _safe_reason(name, exc),
+                "retryable": is_transient(exc),
+            }
         if ctx.state.get("workspace_path") and ctx.state.get("workspace_path") != state.get(
             "workspace_path"
         ):

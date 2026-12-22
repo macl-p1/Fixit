@@ -202,3 +202,39 @@ def _sandbox_done(investigation_id: int) -> bool:
     return (
         runs.exists() and not runs.filter(status__in=[RunStatus.QUEUED, RunStatus.RUNNING]).exists()
     )
+
+
+def schedule_auto_retry(investigation_id: int, reason: str) -> bool:
+    """Start a run that failed from a transient error again, after a growing delay (30 s,
+    60 s, 120 s...), at most BUILDFIX_AUTO_RETRIES times since the last manual start. Goes
+    through the same intake gate as a manual retry (pause switch, allowlist, one active run
+    per repository, daily cap). Returns whether a retry was scheduled."""
+    from apps.investigations.status import InvalidTransition, StaleStatus, reset_for_retry
+
+    from .tasks import run_investigation
+
+    limit = int(settings.BUILDFIX_AUTO_RETRIES)
+    try:
+        with transaction.atomic():
+            inv = (
+                Investigation.objects.select_for_update()
+                .select_related("repository")
+                .get(pk=investigation_id)
+            )
+            if inv.status != S.FAILED or inv.auto_retries >= limit:
+                return False
+            check_intake(inv.repository, retrying=inv.pk)
+            number = inv.auto_retries + 1
+            reset_for_retry(
+                inv,
+                reason=f"Automatic retry {number} of {limit} after an error: {redact(reason)}",
+            )
+            Investigation.objects.filter(pk=inv.pk).update(auto_retries=number)
+            delay = int(settings.BUILDFIX_AUTO_RETRY_DELAY_SECONDS) * 2 ** (number - 1)
+            pk = inv.pk
+            transaction.on_commit(lambda: run_investigation.apply_async((pk,), countdown=delay))
+    except (IntakeRefused, IntegrityError, InvalidTransition, StaleStatus) as exc:
+        logger.info("investigation %s: no automatic retry (%s)", investigation_id, exc)
+        return False
+    logger.info("investigation %s: automatic retry %s of %s in %ss", pk, number, limit, delay)
+    return True

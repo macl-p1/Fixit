@@ -99,7 +99,7 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
                 reset_for_retry(investigation, reason=f"Manual retry by {request.user}")
                 # This run is started by a person: their individual OpenAI key (if any) pays.
                 Investigation.objects.filter(pk=investigation.pk).update(
-                    started_by_id=request.user.pk
+                    started_by_id=request.user.pk, auto_retries=0
                 )
         except IntakeRefused as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.status)

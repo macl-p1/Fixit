@@ -970,3 +970,13 @@ Full report: [audit_1.md](audit_1.md). Thirteen findings (4 High, 3 Medium, 6 Lo
 - **L6:** identical failures across attempts stop early as environment-dependent.
 
 Backend 1491 passed on PostgreSQL 16 and 1487 on SQLite; Docker 21/21 under runc and runsc; frontend 63 passed.
+
+## Automatic retries after transient errors (2026-12-22)
+
+The owner's call: developers can no longer retry (audit_1 L1), so runs that fail from errors that may go away on their own now retry themselves.
+- `agent_service/retry_policy.py` (`is_transient`) decides what is transient: sandbox errors, reaper timeouts, GitHub 5xx/408/409/425/429/network, OpenAI connection or 5xx/429 (not quota), unparsable model output, tool-budget overruns. Rejected keys, GitHub 4xx, BuildFix's refusals, model refusals and unknown exceptions stay final. `unable_to_fix` is never retried.
+- `services.schedule_auto_retry`: through the intake gate, new run, delay 30 s × 2ⁿ⁻¹, at most `BUILDFIX_AUTO_RETRIES` (default 3; 0 = off) since the last manual start. Called from `finalize` (crashed steps, sandbox errors) and the stuck-run reaper.
+- `Investigation.auto_retries` (migration `investigations.0006`); a manual retry resets it.
+- New settings: `BUILDFIX_AUTO_RETRIES=3`, `BUILDFIX_AUTO_RETRY_DELAY_SECONDS=30`. In the test settings it defaults to 0 so failure-path tests stay as they were; `tests/agent/test_auto_retry.py` turns it on.
+
+Tests: 31 new (12 transient and 11 permanent error kinds; scheduling, backoff and the limit; paused intake; 0 disables it; end to end for a transient crash, a permanent crash, the reaper and a manual reset). Backend 1522 passed on PostgreSQL 16, 1518 on SQLite; ruff and mypy clean.

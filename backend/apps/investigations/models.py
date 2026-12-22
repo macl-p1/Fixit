@@ -53,6 +53,8 @@ class Investigation(models.Model):
 
     retry_count = models.PositiveSmallIntegerField(default=0)
     run_number = models.PositiveSmallIntegerField(default=1)  # bumped by a manual retry
+    # Automatic retries after transient errors since the last manual start (BUILDFIX_AUTO_RETRIES).
+    auto_retries = models.PositiveSmallIntegerField(default=0)
     # Who started the current run: empty for runs from GitHub webhooks, the user for a manual
     # retry. Their individual OpenAI key (if any) pays for that run.
     started_by = models.ForeignKey(

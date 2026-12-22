@@ -104,8 +104,15 @@ def reap_stuck_investigations() -> int:
             investigation=inv, status__in=[RunStatus.QUEUED, RunStatus.RUNNING]
         ).update(status=RunStatus.ERROR, error="abandoned: no progress", finished_at=timezone.now())
         try:
-            transition(inv, S.FAILED, reason=f"Timed out: no progress for {minutes} minutes.")
+            reason = f"Timed out: no progress for {minutes} minutes."
+            transition(inv, S.FAILED, reason=reason)
             reaped += 1
+        except StaleStatus:
+            continue  # it moved on while we looked
+        from .services import schedule_auto_retry
+
+        try:
+            schedule_auto_retry(inv.pk, reason)
         except StaleStatus:
             continue  # it moved on while we looked
     return reaped

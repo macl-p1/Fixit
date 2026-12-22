@@ -36,5 +36,6 @@ class AgentState(TypedDict, total=False):
     validated: bool
     pull_request_url: str
     final_status: str
+    retryable: bool  # a `failed` end caused by a transient error (retry_policy.py)
     status_reason: str
     workspace_path: str

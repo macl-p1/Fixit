@@ -42,6 +42,7 @@ GITHUB_CLIENT_SECRET = ""
 FRONTEND_URL = ""  # callback returns JSON in tests unless a test overrides it
 ADMIN_ENABLED = True
 REGISTRATION_MODE = "open"  # tests of invite-only registration override this
+BUILDFIX_AUTO_RETRIES = 0  # failure paths stay visible; tests/agent/test_auto_retry.py turns it on
 GITHUB_ALLOWED_ACCOUNTS = ["*"]  # tests of the allowlist override this
 BUILDFIX_INTAKE_PAUSED = False
 BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY = 1000
