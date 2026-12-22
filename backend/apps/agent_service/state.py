@@ -37,5 +37,6 @@ class AgentState(TypedDict, total=False):
     pull_request_url: str
     final_status: str
     retryable: bool  # a `failed` end caused by a transient error (retry_policy.py)
+    environment_refused: bool  # a workflow/conftest change was refused in this run
     status_reason: str
     workspace_path: str

@@ -679,3 +679,21 @@ def test_failures_without_an_exception_type_never_stop_early(
     )
     investigation.refresh_from_db()
     assert investigation.status == S.COMPLETED
+
+
+def test_environment_guidance_stays_for_every_later_attempt(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    """Field test S7 run 2: after a workflow refusal (attempt 1) and a sandbox failure
+    (attempt 2), attempt 3 must still be told to leave environment-only failures alone."""
+    from tests.agent.test_workflow import CI_CHANGE
+
+    executor = ScriptedExecutor(baseline=FAIL, patched=[FAIL, PASS])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, CI_CHANGE, GOOD, STALE_OK])
+    run(investigation, llm, github, InlineSandbox(executor))
+    patch_calls = [c for c in llm.calls if c.schema.__name__ == "PatchProposal"]
+    assert len(patch_calls) == 3
+    guidance = "Leave failures that need an environment change"
+    assert guidance not in patch_calls[0].user
+    assert guidance in patch_calls[1].user
+    assert guidance in patch_calls[2].user  # after a sandbox failure, not a refusal

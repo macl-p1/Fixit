@@ -40,6 +40,10 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         total += len(content)
 
     feedback = state.get("patch_feedback", "")
+    # Once a workflow/conftest change was refused in this run, every later attempt is reminded,
+    # also after a sandbox failure (field test S7).
+    if feedback and state.get("environment_refused") and ENVIRONMENT_GUIDANCE not in feedback:
+        feedback = ENVIRONMENT_GUIDANCE + feedback
     user = render(
         "generate_patch_user",
         root_cause=as_json(root),
@@ -96,6 +100,8 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     ctx.summary = f"attempt {attempt}: {'applies cleanly' if check.ok else check.reason[:200]}"
 
     update: dict[str, Any] = {
+        "environment_refused": bool(state.get("environment_refused"))
+        or (not check.ok and _environment_refusal(check.reason)),
         "proposed_patch": patch_text,
         "patch_ok": check.ok,
         "validation_status": status,

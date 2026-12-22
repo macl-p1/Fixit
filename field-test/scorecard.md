@@ -15,6 +15,7 @@ Columns: **expected** is written before the run. **Diagnosis**: correct / partly
 | A-S1-slugify-2 (run 5) | S1 logic | same | passed → PR | unable_to_fix | patch_failed ×3 | correct (0.97) | n/a | n/a | 3 | n/a | part of inv 6 | none | n/a | **BuildFix bug (from audit M1):** source shown to the model was redacted like a log, so `tokens = text.split(...)` became `tokens = [REDACTED]` and no patch applied. Fixed: code-aware redaction (`redact_code`) for files, patches and the PR diff |
 | A-S1-slugify-2 (run 6) | S1 logic | same | passed → PR | completed | passed (basis: whole check) | correct (0.97) | different-but-valid (re-scans the text with a regex and keeps delimiter runs; upstream budgets them differently) | 1 / +18 −8 | 2 (1st a malformed diff) | 294 s | 130,530 / 41,555 | [#3](https://github.com/macl-p1/python-slugify/pull/3) | yes (CI green on PR branch) | **BuildFix bug:** CI used subtests (`SUBFAILED(...) path::Class::test`), which the log parser didn't read, so validation fell back to "whole check". Fixed: parser reads `SUBFAILED`. Cost note: the context step used 96k input tokens in 9 requests |
 | A-S7-slugify-1 | S7 bug + pre-existing failure | reverted source of `1993bc3` (empty compiled regex keeps the modern default filter) + new test needing `SLUGIFY_REGION` | passed_with_preexisting_failures → PR | unable_to_fix (inv 7; first try was refused by the daily cap, then re-run) | rejected ×3 | correct on both (0.96) | code part right (`getattr(regex_pattern, 'pattern', …)`), never validated | n/a | 3 | 101 s | 93,746 / 19,750 | none | n/a | Every attempt bundled the good code fix with a forbidden change for the environment test (workflow ×2, `conftest.py` ×1); H2/H3 refused them correctly. **BuildFix gap:** nothing steers the model to drop the unfixable part, and the policy needs every claimed target fixed |
+| A-S7-slugify-1 (run 2) | S7 bug + pre-existing failure | same | passed_with_preexisting_failures → PR | unable_to_fix | rejected, failed, rejected | correct (0.99) | attempt 2 (code only) nearly right but treated `re.compile(b'')` as empty; attempt 3 had the right check (as upstream) but re-added workflow + conftest changes | n/a | 3 | ~23 min wall | 219,419 / 43,474 | none | n/a | The new guidance worked for attempt 2, and the new policy correctly refused attempt 2 (no target fixed). **BuildFix gap:** guidance was only given right after a refusal, not after the sandbox failure, so attempt 3 reverted. Fixed: once refused in a run, every later attempt gets the guidance |
 
 ## Token budget (2,000,000 input + output for the whole field test)
 
@@ -23,16 +24,17 @@ Columns: **expected** is written before the run. **Diagnosis**: correct / partly
 | inv 4 (S1-1) | 48,949 | |
 | inv 5 (S2-1, 3 runs) | 397,421 | |
 | inv 6 (S1-2, 6 runs) | 663,958 | |
-| inv 7 (S7-1) | 113,496 | |
-| **Total so far** | **1,223,824** | **776,176** |
+| inv 7 (S7-1, run 1) | 113,496 | |
+| inv 7 (S7-1, run 2) | 262,893 | |
+| **Total so far** | **1,486,717** | **513,283** |
 
 From here: automatic retries off for the field test (`BUILDFIX_AUTO_RETRIES=0` in the local `.env`), and no new run unless at least 300k tokens remain.
 
 ## BuildFix issues found by the field test
 
 1. Project-owned skips in a repaired module were "not fixed" (S2). **Fixed** in `8868f4d`.
-2. Patch step ran out of output tokens; the retry policy called it transient (S1-2). **Fixed** (not yet committed).
-3. Code redacted like a log broke every patch touching `tokens = …` (S1-2). **Fixed** (not yet committed).
-4. Log parser missed `SUBFAILED` subtest lines (S1-2). **Fixed** (not yet committed).
-5. Open, S7: when one claimed failure needs an environment change, every attempt bundles a forbidden workflow/conftest change with the real fix, so the real fix is never validated.
+2. Patch step ran out of output tokens; the retry policy called it transient (S1-2). **Fixed** in `13c1a18`.
+3. Code redacted like a log broke every patch touching `tokens = …` (S1-2). **Fixed** in `13c1a18`.
+4. Log parser missed `SUBFAILED` subtest lines (S1-2). **Fixed** in `13c1a18`.
+5. S7: when one claimed failure needs an environment change, every attempt bundled a forbidden workflow/conftest change with the real fix. **Fixed** in `13c1a18` (guidance + unchanged-target policy) and the next commit (guidance kept for every later attempt).
 6. Open, cost: the repository-context step re-sends its whole conversation on every tool call (about 96k input tokens per run here), the biggest share of each run's tokens.
