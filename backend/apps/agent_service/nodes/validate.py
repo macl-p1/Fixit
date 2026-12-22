@@ -289,6 +289,7 @@ def evaluate_validation(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         ci_failures=list(state.get("parsed_log", {}).get("failing_tests", [])),
         claimed=list(state.get("root_cause", {}).get("target_tests", [])),
         changed_files=list(fix.files_changed or []),
+        patch=fix.patch or "",
     )
     fix.exit_code = patched.exit_code
     fix.validation_output = patched.output_tail

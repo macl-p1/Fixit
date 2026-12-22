@@ -70,6 +70,7 @@ def decide(
     ci: list[str] | None = None,
     claimed: list[str] | None = None,
     changed: list[str] | None = None,
+    patch: str = "",
 ) -> Any:
     return evaluate(
         baseline=baseline,
@@ -77,6 +78,7 @@ def decide(
         ci_failures=[T] if ci is None else ci,
         claimed=[T] if claimed is None else claimed,
         changed_files=["src/shop/cart.py"] if changed is None else changed,
+        patch=patch,
     )
 
 
@@ -182,15 +184,36 @@ def test_flaky_handling_never_excuses_the_target() -> None:
 # -- 5, 6, 19: the target must really pass ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("outcome", ["failed", "error", "skipped"])
+@pytest.mark.parametrize("outcome", ["failed", "error"])
 def test_target_not_passing_is_rejected(outcome: str) -> None:
     verdict = decide(base(t(T, "failed"), t(U, "failed")), patched(t(T, outcome), t(U, "failed")))
     assert verdict.status == V.FAILED and T in verdict.problem
 
 
-def test_target_skipped_while_suite_exits_zero_is_rejected() -> None:
-    verdict = decide(base(t(T, "failed")), patched(t(T, "skipped"), t(P, "passed")))
+DELETES_MODULE = (
+    "--- a/src/shop/cart.py\n+++ b/src/shop/cart.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    "--- a/src/shop/backend.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-def load(): ...\n"
+)
+RENAMES_MODULE = (
+    "diff --git a/src/shop/backend.py b/src/shop/backend_old.py\n"
+    "similarity index 100%\nrename from src/shop/backend.py\nrename to src/shop/backend_old.py\n"
+)
+
+
+@pytest.mark.parametrize("patch", [DELETES_MODULE, RENAMES_MODULE])
+def test_target_skipped_after_a_patch_that_deletes_or_renames_files_is_rejected(
+    patch: str,
+) -> None:
+    """Safer S1-4 rule: deleting or renaming a module can make a test skip itself (e.g.
+    importorskip) without touching the test, so such a skip never counts as a fix."""
+    verdict = decide(
+        base(t(T, "failed")),
+        patched(t(T, "skipped"), t(P, "passed")),
+        changed=["src/shop/cart.py", "src/shop/backend.py"],
+        patch=patch,
+    )
     assert verdict.status == V.FAILED
+    assert "deletes or renames" in verdict.problem
 
 
 def test_target_that_no_longer_runs_is_rejected() -> None:
@@ -769,4 +792,35 @@ def test_a_target_left_failing_is_still_refused_otherwise(
         claimed=claimed,
         changed=changed,
     )
+    assert not verdict.accepted
+
+
+# -- field test S1-4: a single target that ends in the project's own skip --------------------------
+
+
+def test_a_failed_target_that_reaches_its_own_skip_is_fixed() -> None:
+    """python-slugify: with the fix the test passes its assertions, then calls skipTest()
+    because an optional backend isn't installed (CI would skip it the same way)."""
+    verdict = decide(base(t(T, "failed")), patched(t(T, "skipped"), t(P, "passed")))
+    assert verdict.status == V.PASSED, verdict.problem
+    assert verdict.report["targets_fixed"] == [T]
+    assert verdict.report["skipped_in_targets"] == [T]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["src/shop/cart.py", "tests/test_cart.py"],  # the target's own file
+        ["src/shop/cart.py", "tests/conftest.py"],
+        ["src/shop/cart.py", "pytest.ini"],
+    ],
+)
+def test_a_skip_the_patch_could_have_caused_is_refused(changed: list[str]) -> None:
+    verdict = decide(base(t(T, "failed")), patched(t(T, "skipped")), changed=changed)
+    assert verdict.status == V.FAILED
+    assert "skipped" in verdict.problem
+
+
+def test_a_target_that_was_already_skipped_is_not_a_fix() -> None:
+    verdict = decide(base(t(T, "skipped")), patched(t(T, "skipped")))
     assert not verdict.accepted

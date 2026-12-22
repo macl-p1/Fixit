@@ -1034,3 +1034,14 @@ Five changes after the field test, all test-first:
 5. **Missed webhooks.** `agent.poll_missed_failures` (every 5 minutes, `BUILDFIX_POLL_MISSED_RUNS`, `BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES`) starts failed runs with no investigation through the normal start path. New client method `list_recent_failed_runs`.
 
 New settings: `BUILDFIX_LLM_STRONG_MODEL`, `BUILDFIX_ALLOW_TEST_ONLY_FIXES`, `BUILDFIX_POLL_MISSED_RUNS`, `BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES`. No new dependency. Backend 1612 passed on PostgreSQL 16, 1608 on SQLite (the 2 other failures belong to separate in-progress skip-policy work); frontend 69 passed.
+
+## Policy: a target that reaches the project's own skip (2026-12-22)
+
+Field test S1-4 (python-slugify, Nemotron): a correct fix got `test_ascii_input_skips_backend_import` past its failing assertions to the project's own `skipTest("… backend absent")`, and the old rule (a skipped target is never fixed) refused it three times.
+
+The owner chose a safer rule. A claimed target that **failed** in the baseline and is **skipped** with the patch counts as fixed only when:
+- the patch doesn't touch that test file, a `conftest.py` or `fixtures/` folder above it, or `pytest.ini`/`tox.ini`/`setup.cfg`;
+- the patch **deletes or renames no files** (`validation_policy._deletes_or_renames`), since removing a module could make a test skip itself through `importorskip` without touching the test;
+- patch rules already refuse added skip markers.
+
+It's recorded in `skipped_in_targets` and listed in the PR and on the dashboard as "Skipped by the project itself". `evaluate()` now also receives the patch text. The two old tests that rejected any skipped target became refusal tests for a deleting and a renaming patch, plus the accepted case and the guardrail cases.

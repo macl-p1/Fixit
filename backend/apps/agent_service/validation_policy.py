@@ -29,6 +29,7 @@ own files and fixtures: shared production code can still affect them indirectly.
 Lint and type checks (ruff, flake8, mypy) have no per-test report and keep the exit-code rule.
 """
 
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
@@ -259,6 +260,23 @@ def _unchanged_failure(
     return not any(_protected(path, {test_file}) for path in changed_files)
 
 
+_DELETED_OR_RENAMED = re.compile(
+    r"^(?:\+\+\+ /dev/null|deleted file mode |rename (?:from|to) )", re.M
+)
+
+
+def _deletes_or_renames(patch: str) -> bool:
+    """Whether a unified diff deletes or renames any file (safer S1-4 skip rule: removing a
+    module can make a test skip itself through importorskip without touching the test)."""
+    if _DELETED_OR_RENAMED.search(patch):
+        return True
+    old = re.findall(r"^--- (?:a/)?(\S+)", patch, re.M)
+    new = re.findall(r"^\+\+\+ (?:b/)?(\S+)", patch, re.M)
+    return any(
+        o != "/dev/null" and n != "/dev/null" and o != n for o, n in zip(old, new, strict=False)
+    )
+
+
 def _names(items: list[str]) -> str:
     return ", ".join(items[:5]) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
 
@@ -273,6 +291,7 @@ def evaluate(
     ci_failures: list[str],
     claimed: list[str],
     changed_files: list[str],
+    patch: str = "",
 ) -> Verdict:
     ci = list(dict.fromkeys(c.strip() for c in ci_failures if c.strip()))
     claimed_set = {c.strip() for c in claimed}
@@ -397,6 +416,26 @@ def evaluate(
                 ValidationStatus.INCONCLUSIVE,
                 f"target test {target} matched different tests in the two runs",
             )
+        if after[a_id] == "skipped" and before[b_id] in BAD:
+            # Field test S1-4: the fix gets the test past its failing assertions to the
+            # project's own skip (an optional backend absent). Accepted only if the patch
+            # can't have caused the skip; patch rules already refuse added skip markers.
+            culprit = _could_cause_skips(changed_files, a_id.split("::", 1)[0])
+            if not culprit and _deletes_or_renames(patch):
+                return verdict(
+                    ValidationStatus.FAILED,
+                    f"target test {target} is skipped with the patch, and the patch deletes or "
+                    "renames files, which could make a test skip itself",
+                )
+            if culprit:
+                return verdict(
+                    ValidationStatus.FAILED,
+                    f"target test {target} is skipped with the patch, and the patch changes "
+                    f"{culprit}, which could cause it",
+                )
+            report.setdefault("skipped_in_targets", []).append(a_id)
+            fixed.append(a_id)
+            continue
         if after[a_id] != "passed":
             if _unchanged_failure(baseline, patched, a_id, changed_files):
                 unfixed.append(a_id)  # field test S7: likely needs an environment change

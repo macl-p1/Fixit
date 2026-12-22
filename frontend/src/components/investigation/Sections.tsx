@@ -129,7 +129,7 @@ export function TestDiff({ status, report }: { status: string; report: unknown }
       <TestList
         title="Skipped by the project itself"
         names={r.skipped_in_targets}
-        note="In a test module that couldn't be imported before the fix. They skip by the project's own conditions; the fix doesn't touch these tests, their conftest, fixtures or pytest settings."
+        note="Claimed by the fix, but they end skipped by the project's own conditions (for example an optional dependency that isn't installed). The fix doesn't touch these tests, their conftest, fixtures or pytest settings, and deletes or renames no files; check the skip reason."
       />
       <TestList title="New failures" names={r.new_failures} />
       <TestList

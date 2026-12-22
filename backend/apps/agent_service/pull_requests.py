@@ -164,9 +164,9 @@ def validation_sections(fix: ProposedFix) -> list[str]:
             _test_list(
                 "Skipped by the project itself",
                 skipped,
-                "In a test module that couldn't be imported before the fix. They skip by the "
-                "project's own conditions (the fix doesn't touch these tests, their conftest, "
-                "fixtures or pytest settings):",
+                "Claimed by the fix, but they end skipped by the project's own conditions (for "
+                "example an optional dependency that isn't installed). The fix doesn't touch "
+                "these tests, their conftest, fixtures or pytest settings; check the skip reason:",
             )
         )
     if not_reproduced:
