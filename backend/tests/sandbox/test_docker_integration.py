@@ -363,6 +363,33 @@ def test_real_per_test_results_and_isolated_rerun(docker_client) -> None:  # typ
     ]
 
 
+def test_a_test_dependency_group_is_installed(docker_client, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Field test itsdangerous: a PEP 735 ``tests`` group is installed (pip upgraded to 25.1+
+    in the venv first, through the PyPI-only proxy), so its tests can import it."""
+    from apps.sandbox_service.install import install_commands
+
+    files = {
+        "pyproject.toml": "[dependency-groups]\ntests = ['six==1.17.0']\n",
+        "tests/__init__.py": "",
+        "tests/test_six.py": "import six\n\ndef test_six():\n    assert six.PY3\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    job = SandboxJob(
+        archive=repo(files),
+        check=["python", "-m", "pytest", "-q"],
+        install=install_commands(tmp_path),
+        label="docker-test-dependency-group",
+    )
+    result = DockerExecutor(client=docker_client, limits=LIMITS).run(job)
+    assert result.install_ok, result.output
+    assert result.report_status == "ok", result.output
+    assert [(t["node_id"], t["outcome"]) for t in result.test_results or []] == [
+        ("tests/test_six.py::test_six", "passed")
+    ]
+
+
 def test_the_control_test_catches_a_monkeypatched_pytest(docker_client) -> None:  # type: ignore[no-untyped-def]
     """audit_2 H1, in the real image: an honest run reports BuildFix's control test as xfailed;
     a repository that replaces pytest.Function.runtest makes its own failing test "pass", and

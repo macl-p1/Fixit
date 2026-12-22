@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="4" skipped="0" tests="13" time="0.127" timestamp="2026-12-22T18:31:19.106888+05:30" hostname="sandbox"><testcase classname="tests.sub.test_child.TestBase" name="test_one" file="tests/test_base.py" line="4" time="0.047" /><testcase classname="tests.sub.test_child.TestBase" name="test_param[None]" file="tests/test_base.py" line="7" time="0.001" /><testcase classname="tests.sub.test_child.TestBase" name="test_param[1]" file="tests/test_base.py" line="7" time="0.001"><failure message="assert 1 != 1">self = &lt;tests.test_base.TestBase object at 0x7e98fd42d310&gt;, v = 1
+
+    @pytest.mark.parametrize("v", [None, 1])
+    def test_param(self, v):
+&gt;       assert v != 1
+E       assert 1 != 1
+
+tests/test_base.py:10: AssertionError</failure></testcase><testcase classname="tests.sub.test_child.TestChild" name="test_one" file="tests/test_base.py" line="4" time="0.001" /><testcase classname="tests.sub.test_child.TestChild" name="test_param[None]" file="tests/test_base.py" line="7" time="0.001" /><testcase classname="tests.sub.test_child.TestChild" name="test_param[1]" file="tests/test_base.py" line="7" time="0.001"><failure message="assert 1 != 1">self = &lt;tests.sub.test_child.TestChild object at 0x7e98fd42c050&gt;, v = 1
+
+    @pytest.mark.parametrize("v", [None, 1])
+    def test_param(self, v):
+&gt;       assert v != 1
+E       assert 1 != 1
+
+tests/test_base.py:10: AssertionError</failure></testcase><testcase classname="tests.sub.test_child.TestChild" name="test_own" file="tests/sub/test_child.py" line="4" time="0.001" /><testcase classname="tests.sub.test_reuse.TestBase" name="test_one" file="tests/test_base.py" line="4" time="0.001" /><testcase classname="tests.sub.test_reuse.TestBase" name="test_param[None]" file="tests/test_base.py" line="7" time="0.001" /><testcase classname="tests.sub.test_reuse.TestBase" name="test_param[1]" file="tests/test_base.py" line="7" time="0.001"><failure message="assert 1 != 1">self = &lt;tests.test_base.TestBase object at 0x7e98fd434f80&gt;, v = 1
+
+    @pytest.mark.parametrize("v", [None, 1])
+    def test_param(self, v):
+&gt;       assert v != 1
+E       assert 1 != 1
+
+tests/test_base.py:10: AssertionError</failure></testcase><testcase classname="tests.test_base.TestBase" name="test_one" file="tests/test_base.py" line="4" time="0.001" /><testcase classname="tests.test_base.TestBase" name="test_param[None]" file="tests/test_base.py" line="7" time="0.001" /><testcase classname="tests.test_base.TestBase" name="test_param[1]" file="tests/test_base.py" line="7" time="0.001"><failure message="assert 1 != 1">self = &lt;tests.test_base.TestBase object at 0x7e98fd436e70&gt;, v = 1
+
+    @pytest.mark.parametrize("v", [None, 1])
+    def test_param(self, v):
+&gt;       assert v != 1
+E       assert 1 != 1
+
+tests/test_base.py:10: AssertionError</failure></testcase></testsuite></testsuites>

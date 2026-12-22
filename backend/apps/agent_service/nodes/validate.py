@@ -1,6 +1,7 @@
 """Phase 3 validation nodes: apply_patch → validate_patch (pause for the sandbox) →
 evaluate_validation (SPEC §3.6, §4.1)."""
 
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -205,8 +206,43 @@ def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     if baseline.exit_code == 0 and not baseline.timed_out:
         ctx.summary = "baseline passed: not reproducible"
         return {"final_status": S.UNABLE_TO_FIX, "status_reason": NOT_REPRODUCIBLE}
+    missing = missing_test_dependencies(baseline, ctx.workspace().root)
+    if missing:
+        names = ", ".join(f"`{m}`" for m in missing)
+        ctx.summary = f"baseline: no test could run, missing {names}"
+        return {
+            "final_status": S.UNABLE_TO_FIX,
+            "status_reason": (
+                f"The project's tests can't run in the sandbox: test dependency {names} isn't "
+                "installed, so pytest stopped before running any test. BuildFix installs "
+                "requirements*.txt, the project with its [test] extra, and a dependency group "
+                "named tests, test or testing; declare it in one of those."
+            )[:500],
+        }
     ctx.summary = f"reproduced: exit {baseline.exit_code} ({baseline.junit or 'no junit'})"
     return {"reproduction": redact(baseline.output_tail or "")[-REPRODUCTION_CHARS:]}
+
+
+_NO_MODULE = re.compile(r"ModuleNotFoundError: No module named '([A-Za-z_][\w.]*)'")
+
+
+def missing_test_dependencies(baseline: SandboxRun, root: Path) -> list[str]:
+    """Field test itsdangerous (2026-12-22): third-party modules whose absence kept every test
+    from running. Only when no test ran (every result is a collection error) and every missing
+    module is outside the repository; a module the repository should provide (a broken rename,
+    S2) is a code bug to diagnose. Empty when the run says anything else."""
+    results = baseline.test_results or []
+    if not results or not all(t.get("collection_error") for t in results):
+        return []
+    names = list(dict.fromkeys(_NO_MODULE.findall(baseline.output_tail or "")))
+    if not names:
+        return []
+    tops = [n.split(".", 1)[0] for n in names]
+    for top in tops:
+        for base in (root, root / "src"):
+            if (base / top).is_dir() or (base / f"{top}.py").is_file():
+                return []
+    return list(dict.fromkeys(tops))
 
 
 def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:

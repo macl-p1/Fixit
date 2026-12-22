@@ -264,3 +264,57 @@ def test_non_utf8_reports_are_refused(encoding: str) -> None:
 def test_a_utf8_bom_is_still_fine() -> None:
     doc = b'\xef\xbb\xbf<testsuite tests="0" failures="0" errors="0" skipped="0"></testsuite>'
     assert parse_report(doc).status == ReportStatus.OK
+
+
+# -- field test itsdangerous: test classes inherited or imported from another test file --------
+
+INHERITED_IDS = {
+    "tests/sub/test_child.py::TestBase::test_one": "passed",
+    "tests/sub/test_child.py::TestBase::test_param[None]": "passed",
+    "tests/sub/test_child.py::TestBase::test_param[1]": "failed",
+    "tests/sub/test_child.py::TestChild::test_one": "passed",
+    "tests/sub/test_child.py::TestChild::test_param[None]": "passed",
+    "tests/sub/test_child.py::TestChild::test_param[1]": "failed",
+    "tests/sub/test_child.py::TestChild::test_own": "passed",
+    "tests/sub/test_reuse.py::TestBase::test_one": "passed",
+    "tests/sub/test_reuse.py::TestBase::test_param[None]": "passed",
+    "tests/sub/test_reuse.py::TestBase::test_param[1]": "failed",
+    "tests/test_base.py::TestBase::test_one": "passed",
+    "tests/test_base.py::TestBase::test_param[None]": "passed",
+    "tests/test_base.py::TestBase::test_param[1]": "failed",
+}
+
+
+def test_inherited_and_reimported_tests_get_pytests_node_ids() -> None:
+    """A real report (pytest 8, xunit1): for inherited tests ``file`` is where the method is
+    written, ``classname`` where it was collected. Every test gets pytest's own node ID."""
+    report = parse_report(sample("xunit1_inherited.xml"))
+    assert report.status == ReportStatus.OK
+    assert {t["node_id"]: t["outcome"] for t in report.tests} == INHERITED_IDS
+
+
+@pytest.mark.parametrize(
+    ("file", "classname", "name", "expected"),
+    [
+        # collected in another module than the method's file: rebuilt from classname
+        ("tests/base.py", "tests.child.TestChild", "test_x", "tests/child.py::TestChild::test_x"),
+        (
+            "tests/base.py",
+            "tests.child.TestChild.TestInner",
+            "t",
+            "tests/child.py::TestChild::TestInner::t",
+        ),
+        # nothing in classname looks like a class: still refused
+        ("tests/base.py", "tests.child.helper", "test_x", None),
+        # unsafe or odd shapes: still refused
+        ("tests/base.py", "TestChild", "test_x", None),
+        ("tests/base.py", "..evil.TestX", "test_x", None),
+        ("tests/base.py", "tests..child.TestX", "test_x", None),
+        ("tests/base.py", "tests.child.TestX.", "test_x", None),
+        ("/abs/base.py", "tests.child.TestX", "test_x", None),
+    ],
+)
+def test_node_ids_from_classname_when_file_differs(
+    file: str, classname: str, name: str, expected: str | None
+) -> None:
+    assert node_id_for(file, classname, name) == expected

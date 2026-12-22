@@ -1069,3 +1069,16 @@ It's recorded in `skipped_in_targets` and listed in the PR and on the dashboard 
   - `apps/agent_service/checks.py`;
   - migration `sandbox_service.0006_sandboxrun_canary`;
   - the sandbox image now ships `buildfix_canary.py`. Rebuild it with `make sandbox-image`; on the sandbox host, rebuild the image as part of the deploy.
+
+
+## Field test fixes: dependency groups and an early stop for missing test dependencies (2026-12-22)
+
+Field test on `itsdangerous`: its test dependencies are a PEP 735 dependency group (`[dependency-groups] tests = ["freezegun", "pytest"]`). BuildFix didn't install it, so `freezegun` was missing and pytest stopped before running any test. The diagnosis and patch were exactly right, but all three attempts came out inconclusive.
+
+- **Dependency groups** (`sandbox_service/install.py`). When `pyproject.toml` has a group named `tests`, `test` or `testing`, the install runs:
+  - `pip install "pip>=25.1"` in the venv (`--group` needs pip 25.1, and the venv's pip was 25.0; the download goes through the PyPI-only proxy);
+  - then `pip install --group <name> -e <target>`, or `pip install --group <name>` alone when there's no `[project]` or `setup.py`.
+
+  `is_allowed_install` allows exactly these forms (group names from that fixed list, a relative target, nothing after it). Requirements files still win. Tests: commands, allowed and refused forms, and a real-container test under runsc that installs a group through the proxy.
+- **Early stop** (`nodes/validate.reproduce_failure`, `missing_test_dependencies`). When the baseline ran no test (every result is a collection error) and every `ModuleNotFoundError: No module named 'X'` names a module that isn't in the repository (not a top-level folder or file, nor under `src/`), the run ends `unable_to_fix` right after reproducing. The reason names the missing dependency, and no model calls or patch attempts are spent. A module the repository should provide (a broken rename, S2), or a run where some tests did run, still goes to diagnosis. Tests: the three cases in `test_validation_workflow.py`.
+- **Test IDs for inherited test classes** (`sandbox_service/junit.node_id_for`). Re-running S1 on itsdangerous after the two fixes above: all 297 tests ran and the patch made every one of them pass, but 222 had no ID. `test_timed.py` subclasses and imports test classes from `test_serializer.py` and `test_signer.py`. For such tests the JUnit `file` is where the method is written, while the `classname` is where pytest collected it, and the mismatch was refused. Now, when the two disagree, the ID is built from `classname`: the module path is everything before the first part that looks like a class (a capital letter, as in pytest's default `Test*`), so `tests.x.test_timed.TestSerializer` gives `tests/x/test_timed.py::TestSerializer::<name>`. No such part, an odd shape, `..` or an absolute path still means no ID; duplicates are still "ambiguous". Test: a real pytest 8 report with inherited and re-imported classes (`tests/sandbox/junit/xunit1_inherited.xml`), where every test gets pytest's own node ID.

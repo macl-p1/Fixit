@@ -747,3 +747,66 @@ def test_test_only_fixes_can_be_allowed(investigation: Investigation, github: Fa
     run(investigation, llm, github, InlineSandbox(executor))
     fix = ProposedFix.objects.get(investigation=investigation)
     assert fix.validation_status == ValidationStatus.PASSED
+
+
+# -- field test itsdangerous: tests that can't run because a test dependency is missing -------
+
+
+def _collection_error(node: str) -> dict[str, Any]:
+    return {
+        "node_id": node,
+        "outcome": "error",
+        "classname": "",
+        "duration": 0.0,
+        "failure": {"kind": "collection", "exception": "ModuleNotFoundError"},
+        "collection_error": True,
+    }
+
+
+def _no_module(module: str, results: list[dict[str, Any]]) -> SandboxResult:
+    missing = result(2, results)
+    missing.output = (
+        "ImportError while importing test module '/work/tests/test_cart.py'.\n"
+        f"E   ModuleNotFoundError: No module named '{module}'\n"
+        "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!"
+    )
+    return missing
+
+
+def test_a_missing_test_dependency_stops_before_any_model_call(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    baseline = _no_module("freezegun", [_collection_error("tests/test_cart.py")])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(ScriptedExecutor(baseline, [PASS])))
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert "freezegun" in investigation.status_reason
+    assert "test dependency" in investigation.status_reason
+    assert not ProposedFix.objects.filter(investigation=investigation).exists()
+
+
+def test_a_missing_module_inside_the_repository_is_still_diagnosed(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    """A rename that breaks imports (S2) is a code bug BuildFix should fix, not a missing
+    dependency: the module's top-level package (src/shop) is in the repository."""
+    baseline = _no_module("shop.pricing", [_collection_error("tests/test_cart.py")])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(ScriptedExecutor(baseline, [PASS])))
+    investigation.refresh_from_db()
+    assert "test dependency" not in investigation.status_reason
+    assert ProposedFix.objects.filter(investigation=investigation).exists()
+
+
+def test_a_missing_dependency_with_tests_that_ran_is_still_diagnosed(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    baseline = _no_module(
+        "freezegun", [_collection_error("tests/test_timed.py"), *outcomes_for(target="failed")]
+    )
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(ScriptedExecutor(baseline, [PASS])))
+    investigation.refresh_from_db()
+    assert "test dependency" not in investigation.status_reason
+    assert ProposedFix.objects.filter(investigation=investigation).exists()

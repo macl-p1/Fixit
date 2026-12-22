@@ -270,3 +270,81 @@ def test_rerun_check_refuses_other_or_unsafe_options(extra: list[str]) -> None:
         "tests/test_a.py::test_x",
     ]
     assert not is_allowed_rerun(argv)
+
+
+# -- dependency groups (PEP 735), field test itsdangerous 2026-12-22 --------------------------
+
+PIP_UPGRADE = [*PIP, "pip>=25.1"]  # pip learned --group in 25.1
+
+
+@pytest.mark.parametrize("group", ["tests", "test", "testing"])
+def test_a_test_dependency_group_is_installed_with_the_project(tmp_path: Path, group: str) -> None:
+    repo = make_repo(
+        tmp_path,
+        {
+            "pyproject.toml": (
+                "[project]\nname='a'\n[dependency-groups]\n"
+                f"dev=['ruff']\n{group}=['freezegun', 'pytest']\n"
+            )
+        },
+    )
+    assert install_commands(repo) == [VENV, PIP_UPGRADE, [*PIP, "--group", group, "-e", "."]]
+
+
+def test_a_group_and_a_test_extra_are_both_installed(tmp_path: Path) -> None:
+    repo = make_repo(
+        tmp_path,
+        {
+            "pyproject.toml": "[project]\nname='a'\n[project.optional-dependencies]\n"
+            "test=['x']\n[dependency-groups]\ntests=['y']\n"
+        },
+    )
+    assert install_commands(repo)[-1] == [*PIP, "--group", "tests", "-e", ".[test]"]
+
+
+def test_a_group_without_a_project_table_installs_just_the_group(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, {"pyproject.toml": "[dependency-groups]\ntests=['pytest']\n"})
+    assert install_commands(repo) == [VENV, PIP_UPGRADE, [*PIP, "--group", "tests"]]
+
+
+def test_other_groups_alone_change_nothing(tmp_path: Path) -> None:
+    repo = make_repo(
+        tmp_path, {"pyproject.toml": "[project]\nname='a'\n[dependency-groups]\ndocs=['sphinx']\n"}
+    )
+    assert install_commands(repo) == [VENV, [*PIP, "-e", "."]]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        PIP_UPGRADE,
+        [*PIP, "--group", "tests", "-e", "."],
+        [*PIP, "--group", "test", "-e", ".[test]"],
+        [*PIP, "--group", "testing"],
+    ],
+)
+def test_the_executor_allows_the_group_commands(command: list[str]) -> None:
+    from apps.sandbox_service.install import is_allowed_install
+
+    assert is_allowed_install(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        [*PIP, "pip>=99"],
+        [*PIP, "pip"],
+        [*PIP, "--group", "evil", "-e", "."],
+        [*PIP, "--group", "tests", "-e", "/abs"],
+        [*PIP, "--group", "tests", "-e", "../up"],
+        [*PIP, "--group", "tests", "-r", "requirements.txt"],
+        [*PIP, "--group", "tests", "-e", ".", "--index-url", "http://x"],
+        [*PIP, "--group", "tests:../x"],
+        [*PIP, "--group", "pyproject.toml:tests"],
+        [*PIP, "-e", ".", "--group", "tests"],
+    ],
+)
+def test_the_executor_refuses_other_group_or_pip_commands(command: list[str]) -> None:
+    from apps.sandbox_service.install import is_allowed_install
+
+    assert not is_allowed_install(command)

@@ -77,10 +77,32 @@ def node_id_for(file: str | None, classname: str, name: str) -> str | None:
             return None
         node = "::".join([file, *classes, name])
     else:
-        return None
+        collected = _collected_node(classname, name)
+        if collected is None:
+            return None
+        node = collected
     if len(node) > MAX_ID_CHARS or any(ord(c) < 32 for c in node) or redact(node) != node:
         return None
     return node
+
+
+_MODULE_PART = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
+_CLASS_PART = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
+
+
+def _collected_node(classname: str, name: str) -> str | None:
+    """Field test itsdangerous: a test class inherited or imported from another test file is
+    collected in one module (``classname``) while ``file`` names the module where its methods
+    are written. pytest builds ``classname`` from the real node ID (path parts, then classes),
+    so the module is everything before the first part that looks like a class (pytest's default
+    ``Test*`` pattern starts with a capital). None when classname has no such shape."""
+    parts = classname.split(".")
+    split = next((i for i, part in enumerate(parts) if _CLASS_PART.match(part)), None)
+    if not split or not all(_MODULE_PART.match(p) for p in parts[:split]):
+        return None
+    if not all(_CLASS_PART.match(p) or _MODULE_PART.match(p) for p in parts[split:]):
+        return None
+    return "::".join(["/".join(parts[:split]) + ".py", *parts[split:], name])
 
 
 _TRACEBACK_TAIL = re.compile(r":\d+: ([A-Za-z_][\w.]*)\s*$")
