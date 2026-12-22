@@ -242,6 +242,23 @@ def _protected(path: str, test_files: set[str]) -> str | None:
     return None
 
 
+def _unchanged_failure(
+    baseline: SandboxRun | None, patched: SandboxRun, node: str, changed_files: list[str]
+) -> bool:
+    """A claimed target that fails exactly as before (outcome, failure kind, known exception
+    type), and whose test file, conftest or fixtures the patch doesn't touch: it can stay as a
+    remaining failure if another target is fixed (field test S7). The remaining-failure
+    checks below still apply to it."""
+    if baseline is None:
+        return False
+    before = fingerprints(baseline).get(node)
+    after = fingerprints(patched).get(node)
+    if before is None or before != after or after[2] in ("", "unknown"):
+        return False
+    test_file = node.split("::", 1)[0]
+    return not any(_protected(path, {test_file}) for path in changed_files)
+
+
 def _names(items: list[str]) -> str:
     return ", ".join(items[:5]) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
 
@@ -330,6 +347,7 @@ def evaluate(
             "can't be confirmed as failing before the patch",
         )
     fixed: list[str] = []
+    unfixed: list[str] = []
     for target in targets:
         b_state, b_id = base_matches[target]
         a_state, a_id = after_matches[target]
@@ -380,12 +398,22 @@ def evaluate(
                 f"target test {target} matched different tests in the two runs",
             )
         if after[a_id] != "passed":
+            if _unchanged_failure(baseline, patched, a_id, changed_files):
+                unfixed.append(a_id)  # field test S7: likely needs an environment change
+                continue
             return verdict(
                 ValidationStatus.FAILED,
                 f"target test {target} is still {after[a_id]} with the patch",
             )
         fixed.append(a_id)
+    if unfixed and not fixed:
+        return verdict(
+            ValidationStatus.FAILED,
+            f"target test {_names(unfixed)} is still failing with the patch, and no target "
+            "was fixed",
+        )
     report["targets_fixed"] = fixed
+    report["targets_not_fixed"] = unfixed
 
     # No test that ran without the patch may stop running with it (identities first, then a
     # count check for tests that have no identity).

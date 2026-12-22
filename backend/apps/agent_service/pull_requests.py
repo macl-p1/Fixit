@@ -20,7 +20,7 @@ from apps.investigations.models import Investigation, ProposedFix, ValidationSta
 from apps.pull_requests.models import PullRequest
 
 from .patching import check_patch_rules, git_apply
-from .redact import redact
+from .redact import redact, redact_code
 
 MAX_BODY_CHARS = 60_000  # GitHub's limit is 65,536
 MAX_OUTPUT_CHARS = 4_000
@@ -147,6 +147,17 @@ def validation_sections(fix: ProposedFix) -> list[str]:
         _test_list("Target failures fixed", fixed, "Failed without the fix and pass with it:"),
         _test_list("Pre-existing failures remaining", remaining, REMAINING_NOTE),
     ]
+    not_fixed = list(report.get("targets_not_fixed", []))
+    if not_fixed:
+        parts.append(
+            _test_list(
+                "Failures the fix leaves as they were",
+                not_fixed,
+                "CI reported these too, and the diagnosis named them, but they fail exactly as "
+                "before and the fix doesn't touch them. They likely need an environment change "
+                "(see the explanation above):",
+            )
+        )
     skipped = list(report.get("skipped_in_targets", []))
     if skipped:
         parts.append(
@@ -276,7 +287,7 @@ def build_body(
         _safe(investigation.explanation),
         "## Fix",
         _safe(fix.explanation),
-        _fenced(redact(fix.patch), "diff"),
+        _fenced(redact_code(fix.patch), "diff"),
         *scope_sections(investigation, fix),
         "## Validation",
         "The failing check was run in an isolated sandbox:",

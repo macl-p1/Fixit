@@ -13,7 +13,7 @@ from django.test import override_settings
 from rest_framework.test import APIClient
 
 from apps.agent_service import tasks as agent_tasks
-from apps.agent_service.llm.base import LLMError, LLMIncomplete, LLMRefusal
+from apps.agent_service.llm.base import LLMError, LLMIncomplete, LLMOutputLimit, LLMRefusal
 from apps.agent_service.llm.fake import FakeLLMClient
 from apps.agent_service.pull_requests import PullRequestError
 from apps.agent_service.retry_policy import is_transient
@@ -114,6 +114,7 @@ def test_transient_errors(exc: BaseException) -> None:
         _llm_error(_api_error(400)),
         _llm_error(_api_error(429, "insufficient_quota")),
         LLMRefusal("declined"),
+        LLMOutputLimit("response incomplete: max_output_tokens"),  # same request, same end
         KeyError("bug"),
         TypeError("bug"),
     ],

@@ -33,6 +33,7 @@ export type ValidationReport = {
   disappeared?: string[];
   skipped_in_targets?: string[];
   target_tests_changed?: string[];
+  targets_not_fixed?: string[];
   inconclusive_reason?: string;
 };
 
@@ -66,6 +67,7 @@ export function readReport(value: unknown): Required<Omit<ValidationReport, "pol
     disappeared: strings(r.disappeared),
     skipped_in_targets: strings(r.skipped_in_targets),
     target_tests_changed: strings(r.target_tests_changed),
+    targets_not_fixed: strings(r.targets_not_fixed),
     targets_fixed: strings(r.targets_fixed),
     preexisting_failures: strings(r.preexisting_failures),
     new_failures: strings(r.new_failures),

@@ -721,3 +721,52 @@ def test_module_target_file_changed_is_flagged() -> None:
         changed=["tests/test_cart.py"],
     )
     assert verdict.report["target_tests_changed"] == ["tests/test_cart.py"]
+
+
+# -- field test S7: a claimed target that fails exactly as before -----------------------------------
+
+
+def _fail(node: str, exception: str) -> dict[str, Any]:
+    return t(node, "failed", failure={"kind": "call", "exception": exception})
+
+
+def test_unchanged_target_becomes_a_remaining_failure_when_another_is_fixed() -> None:
+    verdict = decide(
+        base(_fail(T, "AssertionError"), _fail(U, "AssertionError")),
+        patched(t(T, "passed"), _fail(U, "AssertionError"), exit_code=1),
+        ci=[T, U],
+        claimed=[T, U],
+    )
+    assert verdict.status == V.PASSED_WITH_PREEXISTING_FAILURES, verdict.problem
+    assert verdict.report["targets_fixed"] == [T]
+    assert verdict.report["targets_not_fixed"] == [U]
+    assert U in verdict.report["preexisting_failures"]
+
+
+@pytest.mark.parametrize(
+    ("after_u", "changed", "claimed"),
+    [
+        (_fail(U, "KeyError"), None, [T, U]),  # fails differently now
+        (
+            _fail(U, "AssertionError"),
+            ["src/shop/cart.py", "tests/test_other.py"],
+            [T, U],
+        ),  # touched
+        (_fail(U, "AssertionError"), None, [U]),  # nothing else was fixed
+        (t(U, "failed"), None, [T, U]),  # exception type unknown: can't tell it's unchanged
+    ],
+)
+def test_a_target_left_failing_is_still_refused_otherwise(
+    after_u: dict[str, Any], changed: list[str] | None, claimed: list[str]
+) -> None:
+    before_u = _fail(U, "AssertionError") if after_u.get("failure") else t(U, "failed")
+    verdict = decide(
+        base(_fail(T, "AssertionError"), before_u),
+        patched(
+            t(T, "passed") if T in claimed else _fail(T, "AssertionError"), after_u, exit_code=1
+        ),
+        ci=[T, U],
+        claimed=claimed,
+        changed=changed,
+    )
+    assert not verdict.accepted

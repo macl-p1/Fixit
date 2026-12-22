@@ -198,3 +198,39 @@ def test_tool_output_and_excerpts_are_redacted(leaky: Workspace) -> None:
     ):
         assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in text
         assert "[REDACTED]" in text
+
+
+# -- field test 2026-12-22: code is redacted without mangling ordinary code ----------------------
+
+ORDINARY_CODE = (
+    "tokens = text.split(DEFAULT_SEPARATOR)\n"
+    "secret_key = settings.SECRET_KEY\n"
+    "password: str = field(default='')\n"
+    "max_tokens = len(tokens)\n"
+)
+
+
+def test_ordinary_code_reaches_the_model_unchanged(tmp_path: Path) -> None:
+    from apps.agent_service.redact import redact_code
+
+    assert redact_code(ORDINARY_CODE) == ORDINARY_CODE
+    (tmp_path / "mod.py").write_text(ORDINARY_CODE)
+    ws = Workspace(tmp_path)
+    assert "tokens = text.split(DEFAULT_SEPARATOR)" in RepoTools(ws).read_file("mod.py")
+    assert read_excerpt(ws, "mod.py") == ORDINARY_CODE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'API_TOKEN = "abcd1234efgh5678"',
+        "password = 'correct-horse-battery'",
+        'GITHUB_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"',
+        "client = OpenAI(api_key='sk-proj-abcdefghijklmnopqrstuvwxyz123456')",
+        'DATABASE_URL = "postgres://user:hunter2@db/app"',
+    ],
+)
+def test_secret_literals_in_code_are_still_redacted(line: str) -> None:
+    from apps.agent_service.redact import redact_code
+
+    assert "[REDACTED]" in redact_code(line)

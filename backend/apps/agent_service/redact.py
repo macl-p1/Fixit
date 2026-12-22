@@ -63,3 +63,30 @@ def redact(text: str) -> str:
     text = _URL_CREDENTIALS.sub(lambda m: f"{m.group('scheme')}{REDACTED}@", text)
     text = _AUTH_HEADER.sub(lambda m: f"{m.group('kind')} {REDACTED}", text)
     return _ASSIGNMENT.sub(_mask_assignment, text)
+
+
+# Source code shown to the model (field test 2026-12-22): the KEY=value rule above masks
+# ordinary code like ``tokens = text.split(...)``, and a masked line makes every patch that
+# touches it fail to apply. In code, a secret-named assignment is masked only when its value is
+# a quoted literal; every whole-token shape (keys, tokens, URL credentials) is still masked.
+_CODE_ASSIGNMENT = re.compile(
+    r"""(?ix)
+    (?P<key>\b[A-Z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Z0-9_.-]*)
+    (?P<sep>\s*(?::\s*[\w.\[\], |]+\s*)?[:=]\s*)
+    (?P<quote>['"])
+    (?P<value>[^'"\s]{4,})
+    (?P=quote)
+    """
+)
+
+
+def redact_code(text: str) -> str:
+    """``redact`` for source files: same token shapes, but only quoted secret literals."""
+    for pattern in _TOKEN_PATTERNS:
+        text = pattern.sub(REDACTED, text)
+    text = _URL_CREDENTIALS.sub(lambda m: f"{m.group('scheme')}{REDACTED}@", text)
+    text = _AUTH_HEADER.sub(lambda m: f"{m.group('kind')} {REDACTED}", text)
+    return _CODE_ASSIGNMENT.sub(
+        lambda m: f"{m.group('key')}{m.group('sep')}{m.group('quote')}{REDACTED}{m.group('quote')}",
+        text,
+    )

@@ -13,7 +13,7 @@ import httpx
 
 from apps.github_integration.client import GitHubError
 
-from .llm.base import LLMError, LLMIncomplete, LLMRefusal
+from .llm.base import LLMError, LLMIncomplete, LLMOutputLimit, LLMRefusal
 
 _RETRYABLE_HTTP = frozenset({408, 409, 425, 429})
 
@@ -42,8 +42,8 @@ def is_transient(exc: BaseException) -> bool:
         return False  # BuildFix's own refusals and GitHub 403s: same answer next time
     if isinstance(exc, GitHubError):
         return _status_transient(exc.status)
-    if isinstance(exc, LLMRefusal):
-        return False
+    if isinstance(exc, (LLMRefusal, LLMOutputLimit)):
+        return False  # a refusal, or a request too big for the output budget, repeats
     if isinstance(exc, LLMIncomplete):
         return True
     if isinstance(exc, LLMError):

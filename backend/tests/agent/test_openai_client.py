@@ -7,7 +7,7 @@ import httpx2
 import pytest
 from pydantic import BaseModel
 
-from apps.agent_service.llm.base import LLMIncomplete, LLMRefusal, Tool
+from apps.agent_service.llm.base import LLMIncomplete, LLMOutputLimit, LLMRefusal, Tool
 from apps.agent_service.llm.openai_client import OpenAIClient
 
 
@@ -68,7 +68,9 @@ def _function_call(name: str, args: dict[str, Any], call_id: str = "call_1") -> 
     }
 
 
-def make_client(responses: list[dict[str, Any]]) -> tuple[OpenAIClient, list[dict[str, Any]]]:
+def make_client(
+    responses: list[dict[str, Any]], **kwargs: Any
+) -> tuple[OpenAIClient, list[dict[str, Any]]]:
     sent: list[dict[str, Any]] = []
     queue = list(responses)
 
@@ -77,7 +79,7 @@ def make_client(responses: list[dict[str, Any]]) -> tuple[OpenAIClient, list[dic
         return httpx2.Response(200, json=queue.pop(0))
 
     http = httpx2.Client(transport=httpx2.MockTransport(handler))
-    return OpenAIClient(api_key="sk-test", model="gpt-test", http_client=http), sent
+    return OpenAIClient(api_key="sk-test", model="gpt-test", http_client=http, **kwargs), sent
 
 
 ANSWER = json.dumps({"error_type": "ImportError", "confidence": 0.9})
@@ -258,3 +260,22 @@ def test_api_errors_become_readable_llm_errors() -> None:
     message = str(excinfo.value)
     assert "OpenAI API error 404" in message and "deprecated" in message
     assert "sk-test" not in message
+
+
+# -- field test, 2026-12-22: output budget ---------------------------------------------------------
+
+
+def test_running_out_of_output_tokens_is_its_own_error_and_carries_usage() -> None:
+    client, _ = make_client(
+        [_response([], status="incomplete", incomplete_details={"reason": "max_output_tokens"})]
+    )
+    with pytest.raises(LLMOutputLimit) as excinfo:
+        client.structured(system="S", user="U", schema=Answer, effort="high")
+    assert isinstance(excinfo.value, LLMIncomplete)
+    assert excinfo.value.usage.input_tokens == 100  # a failed call's cost is still known
+
+
+def test_output_budget_is_configurable() -> None:
+    client, sent = make_client([_response([_message(ANSWER)])], max_output_tokens=48_000)
+    client.structured(system="S", user="U", schema=Answer, effort="low")
+    assert sent[0]["max_output_tokens"] == 48_000

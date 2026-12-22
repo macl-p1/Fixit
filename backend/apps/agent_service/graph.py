@@ -84,6 +84,8 @@ def recorded(name: str, fn: NodeFn, deps: AgentDeps) -> Callable[[AgentState], d
                 "status_reason": f"The model declined to continue at {name}.",
             }
         except Exception as exc:
+            if isinstance(exc, LLMError) and exc.usage is not None:
+                ctx.usage = ctx.usage.add(exc.usage)  # what the failed call cost
             logger.exception("agent node %s failed for investigation %s", name, investigation.pk)
             execution.status = ExecutionStatus.FAILED
             execution.error = redact(f"{type(exc).__name__}: {exc}")[:2000]

@@ -19,6 +19,7 @@ from .base import (
     Effort,
     LLMError,
     LLMIncomplete,
+    LLMOutputLimit,
     LLMRefusal,
     LLMResult,
     TokenUsage,
@@ -28,7 +29,7 @@ from .base import (
 
 T = TypeVar("T", bound=BaseModel)
 
-MAX_OUTPUT_TOKENS = 16_000
+MAX_OUTPUT_TOKENS = 32_000  # default; BUILDFIX_LLM_MAX_OUTPUT_TOKENS sets it per deployment
 _EXTRA_ROUNDS = 3  # answer turns allowed beyond the tool budget
 
 
@@ -66,6 +67,7 @@ class OpenAIClient:
         max_retries: int = 3,
         key_label: str | None = None,
         on_key_error: Callable[[str], None] | None = None,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
     ) -> None:
         """``key_label`` names a user-supplied key ("the organization's OpenAI key"): when
         OpenAI rejects it, the error says so plainly and ``on_key_error`` records it on the
@@ -73,6 +75,7 @@ class OpenAIClient:
         self.model = model
         self.key_label = key_label
         self.on_key_error = on_key_error
+        self.max_output_tokens = max_output_tokens
         self._client = OpenAI(
             api_key=api_key, http_client=http_client, timeout=timeout, max_retries=max_retries
         )
@@ -111,7 +114,7 @@ class OpenAIClient:
                 "input": items,
                 "text_format": schema,
                 "reasoning": {"effort": effort},
-                "max_output_tokens": MAX_OUTPUT_TOKENS,
+                "max_output_tokens": self.max_output_tokens,
                 "store": False,
                 "include": ["reasoning.encrypted_content"],
             }
@@ -130,7 +133,11 @@ class OpenAIClient:
             except APIConnectionError as exc:
                 raise LLMError(f"could not reach the OpenAI API: {type(exc).__name__}") from exc
             usage = usage.add(_usage(response))
-            self._raise_if_unusable(response)
+            try:
+                self._raise_if_unusable(response)
+            except LLMError as exc:
+                exc.usage = usage  # the failed call still cost tokens: record them
+                raise
 
             function_calls = [o for o in response.output if o.type == "function_call"]
             if function_calls:
@@ -196,6 +203,8 @@ class OpenAIClient:
         if response.status == "incomplete":
             details = getattr(response, "incomplete_details", None)
             reason = getattr(details, "reason", None) or "unknown"
+            if reason == "max_output_tokens":
+                raise LLMOutputLimit(f"response incomplete: {reason}")
             raise LLMIncomplete(f"response incomplete: {reason}")
         if response.status == "failed":
             raise LLMError("response failed")

@@ -312,6 +312,26 @@ def test_pr_body_has_no_scope_notes_for_a_focused_patch(investigation: Investiga
     assert "Worth a close look" not in body
 
 
+def test_pr_body_names_targets_left_failing(investigation: Investigation) -> None:
+    fix = ProposedFixFactory(
+        investigation=investigation,
+        validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+        validation_report={
+            "policy_version": 2,
+            "basis": "targets",
+            "targets_fixed": ["tests/a.py::t"],
+            "targets_not_fixed": ["tests/env.py::test_region"],
+            "preexisting_failures": ["tests/env.py::test_region"],
+            "baseline": {"tests": 2, "failures": 2},
+            "patched": {"tests": 2, "failures": 1},
+        },
+    )
+    body = build_body(investigation, fix, baseline=None, patched=None)
+    assert "Failures the fix leaves as they were" in body
+    section = body.split("Failures the fix leaves as they were", 1)[1].split("###", 1)[0]
+    assert "tests/env.py::test_region" in section
+
+
 # -- helpers -------------------------------------------------------------------------------------
 
 

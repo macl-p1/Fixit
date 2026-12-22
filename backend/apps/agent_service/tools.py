@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .llm.base import Tool
-from .redact import is_secret_file, redact
+from .redact import is_secret_file, redact_code
 from .workspace import Workspace, WorkspaceError
 
 SKIP_DIRS = {
@@ -173,7 +173,7 @@ class RepoTools:
         return path.relative_to(self.workspace.root).as_posix()
 
     def _cap(self, text: str) -> str:
-        text = redact(text)  # every tool result reaching the model is redacted (audit_1 M1)
+        text = redact_code(text)  # every tool result reaching the model (audit_1 M1)
         if len(text) <= self.max_output_chars:
             return text
         return text[: self.max_output_chars] + "\n… [output truncated]"

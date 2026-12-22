@@ -442,3 +442,90 @@ def test_postgres_checkpoints_survive_a_restart(
     investigation.refresh_from_db()
     assert investigation.status == S.VALIDATING
     assert len(llm.calls) == 4
+
+
+# -- field test, 2026-12-22: the patch step runs out of output tokens --------------------------------
+
+
+def test_patch_step_retries_once_at_lower_effort_when_output_runs_out(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    from apps.agent_service.llm.base import LLMOutputLimit, TokenUsage
+    from apps.investigations.models import AgentExecution
+
+    limit = LLMOutputLimit("response incomplete: max_output_tokens")
+    limit.usage = TokenUsage(input_tokens=5000, output_tokens=16000, requests=1)
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, limit, GOOD])
+    run(investigation, llm, github)
+    patch_calls = [c for c in llm.calls if c.schema.__name__ == "PatchProposal"]
+    assert [c.effort for c in patch_calls] == ["high", "medium"]
+    investigation.refresh_from_db()
+    assert investigation.status != S.FAILED
+    patch_exec = AgentExecution.objects.filter(
+        investigation=investigation, node_name="generate_patch"
+    ).first()
+    assert patch_exec is not None
+    assert patch_exec.token_usage["output_tokens"] >= 16000  # the failed call is counted
+
+
+def test_patch_step_fails_without_automatic_retry_when_it_runs_out_twice(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    from apps.agent_service.llm.base import LLMOutputLimit
+
+    llm = FakeLLMClient(
+        [
+            ANALYSIS,
+            CONTEXT_STEP,
+            ROOT,
+            LLMOutputLimit("response incomplete: max_output_tokens"),
+            LLMOutputLimit("response incomplete: max_output_tokens"),
+        ]
+    )
+    with override_settings(BUILDFIX_AUTO_RETRIES=3):
+        run(investigation, llm, github)
+    investigation.refresh_from_db()
+    assert investigation.status == S.FAILED
+    assert "max_output_tokens" in investigation.status_reason
+    assert investigation.auto_retries == 0
+
+
+def test_a_patch_touching_ordinary_token_code_is_kept_intact(
+    investigation: Investigation,
+) -> None:
+    """Field test 2026-12-22: `tokens = ...` in a patch's context is code, not a credential.
+    The patch must pass the credential check and be stored byte for byte."""
+    from apps.investigations.models import ProposedFix, ValidationStatus
+
+    repo = {
+        **SHOP_REPO,
+        "src/shop/cart.py": (
+            "def cart_total(items):\n    tokens = list(items)\n    return sum(tokens) + 1\n"
+        ),
+    }
+    github = FakeGitHub(logs={2: LOG}, tarball=make_tarball(repo))
+    patch = (
+        "--- a/src/shop/cart.py\n+++ b/src/shop/cart.py\n@@ -1,3 +1,3 @@\n"
+        " def cart_total(items):\n     tokens = list(items)\n"
+        "-    return sum(tokens) + 1\n+    return sum(tokens)\n"
+    )
+    proposal = GOOD.model_copy(update={"patch": patch})
+    run(investigation, FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, proposal]), github)
+    fix = ProposedFix.objects.get(investigation=investigation, attempt_number=1)
+    assert fix.validation_status != ValidationStatus.REJECTED, fix.validation_output
+    assert "tokens = list(items)" in fix.patch
+    assert "[REDACTED]" not in fix.patch
+
+
+def test_a_refused_workflow_or_conftest_change_brings_guidance(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    """Field test S7: after a workflow/conftest refusal the model is told to fix only what code
+    can fix and leave environment-dependent failures alone."""
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, CI_CHANGE, GOOD])
+    run(investigation, llm, github)
+    patch_calls = [c for c in llm.calls if c.schema.__name__ == "PatchProposal"]
+    assert len(patch_calls) == 2
+    second = patch_calls[1].user
+    assert "Leave failures that need an environment change" in second
+    assert "Leave failures that need an environment change" not in patch_calls[0].user

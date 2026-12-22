@@ -55,6 +55,7 @@ def default_deps(key: "ResolvedKey | None" = None) -> AgentDeps:
     llm = openai_client.OpenAIClient(
         api_key=api_key,
         model=settings.BUILDFIX_LLM_MODEL,
+        max_output_tokens=settings.BUILDFIX_LLM_MAX_OUTPUT_TOKENS,
         key_label=key.label if user_key and key is not None else None,
         on_key_error=(
             partial(record_failure, key.row_id)

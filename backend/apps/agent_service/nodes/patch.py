@@ -7,9 +7,10 @@ from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.models import ProposedFix, ValidationStatus
 from apps.investigations.status import max_patch_attempts
 
+from ..llm.base import LLMOutputLimit
 from ..patching import PatchCheck, check_patch, normalize_patch, trim_eof_context
 from ..prompts import render, untrusted
-from ..redact import redact
+from ..redact import redact, redact_code
 from ..schemas import PatchProposal
 from .base import MAX_CONTEXT_CHARS, NodeContext, as_json, file_block, read_excerpt, system_prompt
 
@@ -45,16 +46,24 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         feedback=untrusted("previous_attempt", feedback) if feedback else "",
         files="\n\n".join(dict.fromkeys(blocks)) or "(no files)",
     )
-    result = ctx.deps.llm.structured(
-        system=system_prompt("generate_patch"), user=user, schema=PatchProposal, effort="high"
-    )
+    try:
+        result = ctx.deps.llm.structured(
+            system=system_prompt("generate_patch"), user=user, schema=PatchProposal, effort="high"
+        )
+    except LLMOutputLimit as exc:
+        # High effort spent the output budget on reasoning: try once more, thinking less.
+        if exc.usage is not None:
+            ctx.usage = ctx.usage.add(exc.usage)
+        result = ctx.deps.llm.structured(
+            system=system_prompt("generate_patch"), user=user, schema=PatchProposal, effort="medium"
+        )
     ctx.track(result)
     proposal = result.value
     patch_text = normalize_patch(proposal.patch) if proposal.patch.strip() else proposal.patch
     if patch_text.strip():
         patch_text = trim_eof_context(workspace, patch_text)
 
-    if redact(patch_text) != patch_text:
+    if redact_code(patch_text) != patch_text:  # a patch is code: quoted secrets only
         check = PatchCheck(False, "patch contains what looks like a credential")
     else:
         check = check_patch(
@@ -77,7 +86,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         run_number=inv.run_number,
         attempt_number=attempt,
         defaults={
-            "patch": redact(patch_text),
+            "patch": redact_code(patch_text),
             "explanation": proposal.explanation,
             "files_changed": check.files or proposal.files_changed,
             "validation_status": status,
@@ -105,11 +114,27 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             f"Last problem: {check.reason}"
         )[:500]
     else:
+        guidance = ENVIRONMENT_GUIDANCE if _environment_refusal(check.reason) else ""
         update["patch_feedback"] = (
             f"Your previous patch (attempt {attempt}) was not usable: {check.reason}\n\n"
-            f"Previous patch:\n{patch_text[:8000]}"
+            f"{guidance}Previous patch:\n{patch_text[:8000]}"
         )
     return update
+
+
+ENVIRONMENT_GUIDANCE = (
+    "BuildFix never changes CI workflows or conftest.py. Leave failures that need an "
+    "environment change (a CI variable, a service, a setting) as they are: fix only what the "
+    "code can fix, and say in the explanation what the environment needs. Those tests will be "
+    "reported as still failing.\n\n"
+)
+
+
+def _environment_refusal(reason: str) -> bool:
+    return any(
+        marker in reason
+        for marker in ("workflow files are not allowed", "conftest.py", "CI configuration")
+    )
 
 
 def retry_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:

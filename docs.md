@@ -980,3 +980,13 @@ The owner's call: developers can no longer retry (audit_1 L1), so runs that fail
 - New settings: `BUILDFIX_AUTO_RETRIES=3`, `BUILDFIX_AUTO_RETRY_DELAY_SECONDS=30`. In the test settings it defaults to 0 so failure-path tests stay as they were; `tests/agent/test_auto_retry.py` turns it on.
 
 Tests: 31 new (12 transient and 11 permanent error kinds; scheduling, backoff and the limit; paused intake; 0 disables it; end to end for a transient crash, a permanent crash, the reaper and a manual reset). Backend 1522 passed on PostgreSQL 16, 1518 on SQLite; ruff and mypy clean.
+
+## Field test fixes, python-slugify (2026-12-22)
+
+The field test (`field-test/scorecard.md`) found these on a real repository; each is fixed test-first:
+- **Output budget.** The patch step stopped at `max_output_tokens` (16k, with "high" reasoning counted against it). The budget is now `BUILDFIX_LLM_MAX_OUTPUT_TOKENS` (default 32k), and a patch call that runs out retries once in the step at "medium". `LLMOutputLimit` is permanent for automatic retries, and every `LLMError` carries the usage of the failed calls, which is now recorded.
+- **Code-aware redaction.** Since audit M1, source shown to the model was redacted like a log, so `tokens = text.split(...)` became `tokens = [REDACTED]` and no patch touching it could apply. `redact_code` masks the same token shapes but a secret-named assignment only when its value is a quoted literal. It's used for tool output, file excerpts, the patch credential check, the stored patch and the PR diff.
+- **Subtests.** The log parser reads `SUBFAILED(params) path::Class::test` lines, so CI failures in subtest-based suites become targets instead of falling back to "whole check".
+- **Environment-only failures (S7).** After a workflow or `conftest.py` refusal, the retry feedback tells the model to fix only what code can fix. The validation policy lets a claimed target that fails exactly as before (known exception, file untouched) stay as a remaining failure when another target is fixed. It's reported as `targets_not_fixed` in the PR ("Failures the fix leaves as they were") and on the dashboard.
+
+Backend 1542 passed on PostgreSQL 16 and 1538 on SQLite; frontend 64 passed.

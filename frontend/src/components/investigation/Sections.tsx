@@ -117,6 +117,11 @@ export function TestDiff({ status, report }: { status: string; report: unknown }
       />
       <TestList title="Target failures fixed" names={r.targets_fixed} />
       <TestList
+        title="Failures the fix leaves as they were"
+        names={r.targets_not_fixed}
+        note="CI reported these and the diagnosis named them, but they fail exactly as before and the fix doesn't touch them. They likely need an environment change."
+      />
+      <TestList
         title="Pre-existing failures remaining"
         names={r.preexisting_failures}
         note="The PR does not modify the remaining failing tests or their associated fixtures. Changes to shared production code may still affect them."

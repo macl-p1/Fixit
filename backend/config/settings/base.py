@@ -196,6 +196,8 @@ BUILDFIX_ALLOW_WORKFLOW_CHANGES = env.bool("BUILDFIX_ALLOW_WORKFLOW_CHANGES", de
 # Automatic restarts of a run that failed from a transient error (0 = off). Each goes through
 # the intake gate; unable_to_fix and permanent errors are final (agent_service/retry_policy.py).
 BUILDFIX_AUTO_RETRIES = env.int("BUILDFIX_AUTO_RETRIES", default=3)
+# Output budget per model call; reasoning tokens count against it (field test 2026-12-22).
+BUILDFIX_LLM_MAX_OUTPUT_TOKENS = env.int("BUILDFIX_LLM_MAX_OUTPUT_TOKENS", default=32_000)
 BUILDFIX_AUTO_RETRY_DELAY_SECONDS = env.int("BUILDFIX_AUTO_RETRY_DELAY_SECONDS", default=30)
 
 # Agent runtime (PLAN Phase 2)

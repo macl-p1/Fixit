@@ -59,7 +59,10 @@ class LLMResult[T]:
 
 
 class LLMError(Exception):
-    """The model call failed in a way retrying won't fix (after SDK retries)."""
+    """The model call failed in a way retrying won't fix (after SDK retries). ``usage`` holds
+    what the failed call(s) cost, so it is recorded like any other usage."""
+
+    usage: "TokenUsage | None" = None
 
 
 class LLMRefusal(LLMError):
@@ -68,6 +71,10 @@ class LLMRefusal(LLMError):
 
 class LLMIncomplete(LLMError):
     pass
+
+
+class LLMOutputLimit(LLMIncomplete):
+    """The response stopped at max_output_tokens: the same request will stop there again."""
 
 
 class LLMClient(Protocol):

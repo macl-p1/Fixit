@@ -148,3 +148,24 @@ def test_progress_lines_are_not_summary_lines() -> None:
     log = "[gw0] [ 50%] FAILED tests/test_cart.py::test_total\nERROR collecting tests/x.py\n"
     parsed = parse_job_log(log)
     assert parsed.failing_tests == [] and parsed.collection_errors == []
+
+
+def test_subtest_failures_name_their_parent_test() -> None:
+    """Field test 2026-12-22 (python-slugify): with subtests pytest prints
+    "SUBFAILED(params) path::Class::test - msg"; the parent test is the failing test."""
+    log = (
+        "2026-12-22T06:05:34.8Z \x1b[31mSUBFAILED(replacement='--one--two', separator='-', "
+        "limit=8, save_order=False)\x1b[0m tests/test_modern_word_boundary.py::\x1b[1m"
+        "ModernWordBoundaryTests::test_replacement_delimiters_are_budgeted_and_preserved"
+        "\x1b[0m - AssertionError: 'one-two' != '--one'\n"
+        "2026-12-22T06:05:34.8Z SUBFAILED(x=1) tests/test_modern_word_boundary.py::"
+        "ModernWordBoundaryTests::test_replacement_delimiters_are_budgeted_and_preserved"
+        " - AssertionError\n"
+        "2026-12-22T06:05:34.9Z FAILED tests/test_other.py::test_x - assert 1 == 2\n"
+    )
+    parsed = parse_job_log(log)
+    assert parsed.failing_tests == [
+        "tests/test_modern_word_boundary.py::ModernWordBoundaryTests::"
+        "test_replacement_delimiters_are_budgeted_and_preserved",
+        "tests/test_other.py::test_x",
+    ]

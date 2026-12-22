@@ -151,6 +151,16 @@ describe("TestDiff", () => {
     expect(screen.getByText("Fix changes the failing test itself (1)")).toBeInTheDocument();
   });
 
+  it("lists claimed failures the fix leaves as they were", () => {
+    render(
+      <TestDiff
+        status="passed_with_preexisting_failures"
+        report={{ policy_version: 2, targets_fixed: ["tests/a.py::t"], targets_not_fixed: ["tests/env.py::r"] }}
+      />,
+    );
+    expect(screen.getByText("Failures the fix leaves as they were (1)")).toBeInTheDocument();
+  });
+
   it("shows changed and disappeared tests", () => {
     render(
       <TestDiff

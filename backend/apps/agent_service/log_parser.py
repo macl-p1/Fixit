@@ -19,12 +19,15 @@ _NODE_ID = re.compile(rf"(?<![\w./-])({_PY_FILE})::[\w\[\]\-.:]+")
 # pytest's short summary: "FAILED path.py::test - msg", "ERROR path.py::test - msg", and for a
 # module that failed to collect, "ERROR path.py - msg" (no "::").
 _FAILED_TEST = re.compile(rf"^(?:FAILED|ERROR) ({_PY_FILE}(?:::[^\s]+)?)(?=\s|$)")
+# With subtests (pytest >= 9 or pytest-subtests): "SUBFAILED(params) path::Class::test - msg".
+# The parent test is what fails; its parameters can contain anything but ") ".
+_SUBFAILED_TEST = re.compile(rf"^SUBFAILED\(.*?\) ({_PY_FILE}::[^\s]+)(?=\s|$)")
 
 _ERROR_LINE = re.compile(
     r"""(?x)
     ^E\s{2,}                           # pytest assertion / exception detail
     | ^\#\#\[error\]                   # GitHub step failure
-    | ^(?:FAILED|ERROR)\s              # pytest summary
+    | ^(?:SUB)?(?:FAILED|ERROR)[\s(]   # pytest summary (subtests too)
     | \b\w*(?:Error|Exception|Exit)\b:  # Python exceptions
     | ^[\w./-]+\.py:\d+:\d+:\s[A-Z]+\d+ # ruff / flake8
     | ^[\w./-]+\.py:\d+:\s(?:error|warning):  # mypy
@@ -107,7 +110,7 @@ def parse_job_log(text: str, *, max_excerpt_chars: int = 40_000) -> ParsedLog:
             if len(parsed.error_lines) < _MAX_ERROR_LINES:
                 _add_unique(parsed.error_lines, line.strip() if not line.startswith("E ") else line)
 
-        failed = _FAILED_TEST.match(line)
+        failed = _FAILED_TEST.match(line) or _SUBFAILED_TEST.match(line)
         if failed:
             _add_unique(parsed.failing_tests, failed.group(1))
             if "::" not in failed.group(1):
