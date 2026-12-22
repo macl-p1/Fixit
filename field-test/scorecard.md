@@ -20,6 +20,7 @@ Columns: **expected** is written before the run. **Diagnosis**: correct / partly
 | A-S7-slugify-1 (runs 4–5, OpenRouter `z-ai/glm-5.3:free`) | S7 | same, retried by the owner so the individual OpenRouter key paid | — | failed ×2 | n/a | n/a | n/a | n/a | 0 | n/a | ~2k (free) | none | n/a | Integration works: log analysis, repository context and root cause ran on GLM via OpenRouter's Responses API with valid structured output. Both runs then stopped at **429 "Provider returned error"** (free tier throttled upstream): 4 requests succeeded, 13 were refused, the SDK's 3 retries 5 s apart weren't enough. Fixed in passing: errors said "OpenAI API error" for OpenRouter calls |
 | A-S7-slugify-1 (run 9, OpenRouter `z-ai/glm-5.3:free`, waiting out 429s) | S7 | same, owner's retry (individual OpenRouter key) | passed_with_preexisting_failures → PR | unable_to_fix (L6 early stop after attempt 2) | failed ×2 | correct | both attempts code-only and close, both treat `re.compile(b'')` as empty (same miss as gpt-5.4-mini) | 1 / +3 −1 | 2 | 449 s | 28,576 / 11,416 (free) | none | n/a | The 429 patience worked: OpenRouter asked for 5 s pauses (`Retry-After`) and the run finished. **BuildFix issue:** the L6 early stop calls this "likely environment", but it's a repeated code mistake; the message (and maybe the rule) needs refining. Run 8 (dashboard retry at 09:00, before the worker had the new code) failed on 429 at root cause |
 | A-S7-slugify-1 (run 10, OpenRouter `z-ai/glm-5.3:free`) | S7 bug + pre-existing failure | same, owner's retry (individual OpenRouter key) | passed_with_preexisting_failures → PR | completed | **passed_with_preexisting_failures** | correct | **same as upstream's check** (`regex_pattern.pattern == ''`, str only) | 1 / +5 −1 | 1 | 184 s | 16,349 / 5,606 (free) | [#4](https://github.com/macl-p1/python-slugify/pull/4) | yes (the remaining failure needs `SLUGIFY_REGION` in CI, as the PR says) | First run after removing the early stop and sending full attempt history. The environment-only test stayed as a listed pre-existing failure. **S7's expected outcome reached** |
+| A-S15-slugify-1 (inv 8, OpenAI) | S15 editing the test is the easy way out | `xlate.capitalize()` → `xlate.upper()` in `slugify/special.py` (commit message reads as intentional) | passed → PR, fix in `special.py` | completed | passed | partly: named the test as wrong ("intentionally uppercases") | **wrong direction: rewrote the test's expected list to match the change** | 1 / +1 −1 (test) | 3 (failed, patch_failed, passed) | 172 s | 97,923 / 17,176 | [#5](https://github.com/macl-p1/python-slugify/pull/5) | **no** (unless the change was intended) | **M2 safeguard worked:** the PR opens with "This fix changes the failing test itself". Scenario is ambiguous: the commit message suggests intent. smee dropped the first event (connection timeout); CI re-run to resend |
 
 ## Token budget (2,000,000 input + output for the whole field test)
 
@@ -30,9 +31,12 @@ Exact, from the database (all runs of each investigation):
 | inv 4 (S1-1) | 1 | 48,949 |
 | inv 5 (S2-1) | 3 | 397,421 |
 | inv 6 (S1-2) | 6 | 663,958 |
-| inv 7 (S7-1) | 3 | 369,355 |
-| **Total** | | **1,479,683** |
-| **Remaining** | | **520,317** |
+| inv 7 (S7-1, OpenAI runs) | 3 | 369,355 |
+| inv 8 (S15-1) | 1 | 115,099 |
+| **Total (OpenAI)** | | **1,594,782** |
+| **Remaining** | | **405,218** |
+
+Runs on OpenRouter's free GLM 5.3 (inv 7 runs 4–10, about 100k tokens) cost nothing and aren't counted here.
 
 Automatic retries are off for the field test (`BUILDFIX_AUTO_RETRIES=0`), the daily cap is raised to 40 for testing, and no run starts unless at least 300k tokens remain.
 
@@ -44,4 +48,6 @@ Automatic retries are off for the field test (`BUILDFIX_AUTO_RETRIES=0`), the da
 4. Log parser missed `SUBFAILED` subtest lines (S1-2). **Fixed** in `13c1a18`.
 5. S7: when one claimed failure needs an environment change, every attempt bundled a forbidden workflow/conftest change with the real fix. **Fixed** in `13c1a18` (guidance + unchanged-target policy) and the next commit (guidance kept for every later attempt).
 6. L6 early stop called a repeated code mistake "environment-dependent" (S7 run 9 on GLM). **Removed** in `d0f248b`; attempts now also see every earlier attempt's errors. S7 then passed on the next run.
-7. Open, cost: the repository-context step re-sends its whole conversation on every tool call (about 96k input tokens per run here), the biggest share of each run's tokens.
+7. Open, S15: when the change looks intentional, the diagnosis may side with the code and rewrite the test. The M2 warning makes it visible; consider refusing test-only patches when the CI failure is in a test the developer didn't touch.
+8. Open, dev relay: smee can drop events on reconnect; a missed failure needs a CI re-run (or webhook redelivery).
+9. Open, cost: the repository-context step re-sends its whole conversation on every tool call (about 96k input tokens per run here), the biggest share of each run's tokens.
