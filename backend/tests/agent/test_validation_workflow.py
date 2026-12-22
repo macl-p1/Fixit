@@ -810,3 +810,70 @@ def test_a_missing_dependency_with_tests_that_ran_is_still_diagnosed(
     investigation.refresh_from_db()
     assert "test dependency" not in investigation.status_reason
     assert ProposedFix.objects.filter(investigation=investigation).exists()
+
+
+def test_the_repositorys_own_package_not_importable_stops_early(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    """Field test S11: nothing ran because the src/ package itself can't be imported (it wasn't
+    installed). Diagnosing that cost 385k tokens and produced a made-up bug; stop instead."""
+    baseline = _no_module("shop", [_collection_error("tests/test_cart.py")])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(ScriptedExecutor(baseline, [PASS])))
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert "`shop`" in investigation.status_reason
+    assert "isn't installed" in investigation.status_reason
+    assert not ProposedFix.objects.filter(investigation=investigation).exists()
+
+
+# -- field test S12: the failing step isn't a check BuildFix can run ---------------------------
+
+SHELL_STEP_LOG = """\
+2024-05-01T10:00:06.0000000Z ##[group]Run test -f RELEASE_NOTES.md || (echo 'RELEASE_NOTES.md is missing' && exit 1)
+2024-05-01T10:00:06.3000000Z ##[endgroup]
+2024-05-01T10:00:06.4000000Z RELEASE_NOTES.md is missing
+2024-05-01T10:00:06.5000000Z ##[error]Process completed with exit code 1.
+"""
+
+
+def test_a_failing_step_buildfix_cant_run_stops_before_the_sandbox(
+    investigation: Investigation,
+) -> None:
+    github = FakeGitHub(logs={2: SHELL_STEP_LOG}, tarball=make_tarball(SHOP_REPO))
+    executor = ScriptedExecutor(baseline=PASS, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert "test -f RELEASE_NOTES.md" in investigation.status_reason
+    assert "isn't a check BuildFix can run" in investigation.status_reason
+    assert executor.jobs == []  # the sandbox was never used
+    assert not ProposedFix.objects.filter(investigation=investigation).exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["uv run --locked tox run -e py3.13", "make test", "python -m unittest discover"],
+)
+def test_a_python_test_step_buildfix_cant_run_as_is_still_falls_back(
+    investigation: Investigation, command: str
+) -> None:
+    log = SHELL_STEP_LOG.replace(
+        "test -f RELEASE_NOTES.md || (echo 'RELEASE_NOTES.md is missing' && exit 1)", command
+    )
+    github = FakeGitHub(logs={2: log}, tarball=make_tarball(SHOP_REPO))
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert "isn't a check BuildFix can run" not in investigation.status_reason
+    assert executor.jobs  # ran the default pytest check

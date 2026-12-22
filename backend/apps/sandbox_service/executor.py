@@ -592,7 +592,10 @@ class DockerExecutor:
         check: list[str],
         env: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
-        """Re-run, once and on their own, the failing tests that didn't fail in the baseline.
+        """Re-run, once and on their own, the failing tests that didn't fail in the baseline,
+        and (field test S8) baseline failures that now pass, so a flaky test that passed once
+        by luck can't count as fixed. New failures come first; fixed tests fill the rest of the
+        MAX_RERUN_TESTS budget.
 
         Same container, same patched files and installed dependencies, still offline.
         """
@@ -604,7 +607,12 @@ class DockerExecutor:
             for t in tests
             if t["outcome"] in _BAD_OUTCOMES and t["node_id"] and t["node_id"] not in known
         ]
-        if not new:
+        fixed = [
+            t["node_id"]
+            for t in tests
+            if t["outcome"] == "passed" and t["node_id"] and t["node_id"] in known
+        ]
+        if not new and not fixed:
             return None
         if len(new) > MAX_RERUN_TESTS:
             return {
@@ -613,6 +621,7 @@ class DockerExecutor:
                 "detail": f"{len(new)} new failures; only up to {MAX_RERUN_TESTS} are re-run",
                 "results": None,
             }
+        new = new + fixed[: MAX_RERUN_TESTS - len(new)]
         if not all(safe_node_id(n) for n in new):
             return {"tests": [], "status": "skipped", "detail": "unsafe test IDs", "results": None}
         argv = rerun_command(new, check=check)
@@ -626,7 +635,9 @@ class DockerExecutor:
         timeout = self._rerun_timeout()
         began = time.monotonic()
         code, text = self._exec(container, argv, timeout, env=env)
-        output.append(f"$ {' '.join(argv)}  # isolated re-run of new failures\n{text}")
+        output.append(
+            f"$ {' '.join(argv)}  # isolated re-run of new failures and fixed tests\n{text}"
+        )
         timed_out = _timed_out(code, time.monotonic() - began, timeout)
         report = parse_report(None) if timed_out else self._report(container, RERUN_JUNIT_PATH)
         return {

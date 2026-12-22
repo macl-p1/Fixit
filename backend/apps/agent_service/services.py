@@ -1,6 +1,7 @@
 """Starting and executing investigations. Phase 4's webhook will call ``start_investigation``."""
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from django.conf import settings
@@ -17,7 +18,7 @@ from apps.github_integration.client import (
 )
 from apps.github_integration.models import GitHubInstallation
 from apps.investigations.intake import IntakeRefused, check_intake, intake_paused
-from apps.investigations.models import Investigation
+from apps.investigations.models import Investigation, WaitingRun
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import FINAL_STATUSES, transition
 from apps.organizations.models import Organization
@@ -30,7 +31,81 @@ logger = logging.getLogger(__name__)
 
 
 class InvestigationRejected(Exception):
-    """This workflow run must not be investigated (SPEC §9 guards)."""
+    """This workflow run must not be investigated (SPEC §9 guards), or not right now.
+
+    ``code`` is the intake gate's reason code when the gate refused it (e.g. "daily_limit"),
+    and ``run`` the workflow run that was fetched, so a caller can let it wait."""
+
+    def __init__(self, message: str, *, code: str = "", run: WorkflowRun | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.run = run
+
+
+DAILY_LIMIT = "daily_limit"
+WAITING_RUN_MAX_AGE = timedelta(days=7)
+
+
+def wait_for_capacity(repository: Repository, exc: InvestigationRejected) -> bool:
+    """Record a run refused by the daily limit so it shows on the dashboard and starts later.
+    Returns whether it was recorded (only daily-limit refusals with a fetched run are)."""
+    run = exc.run
+    if exc.code != DAILY_LIMIT or run is None:
+        return False
+    WaitingRun.objects.update_or_create(
+        repository=repository,
+        workflow_run_id=run.id,
+        defaults={
+            "workflow_name": run.name[:200],
+            "branch": run.head_branch[:255],
+            "commit_sha": run.head_sha[:40],
+            "reason": redact(str(exc))[:300],
+        },
+    )
+    return True
+
+
+def start_waiting_runs(github: Any) -> int:
+    """Start runs that waited for the daily limit, oldest first, through the normal start path
+    (so the limit, the one-per-repository rule and the pause switch all apply). A run that has
+    an investigation by now, no longer qualifies, or is over a week old is removed. Returns how
+    many investigations were started."""
+    from django.utils import timezone
+
+    WaitingRun.objects.filter(created_at__lt=timezone.now() - WAITING_RUN_MAX_AGE).delete()
+    if intake_paused()[0]:
+        return 0
+    started = 0
+    full: set[int] = set()  # organizations still at their limit in this pass
+    rows = WaitingRun.objects.select_related(
+        "repository__installation", "repository__organization"
+    ).filter(repository__is_active=True, repository__installation__suspended_at__isnull=True)
+    for row in rows:
+        repo = row.repository
+        if repo.organization_id in full:
+            continue
+        if Investigation.objects.filter(
+            repository=repo, workflow_run_id=row.workflow_run_id
+        ).exists():
+            row.delete()
+            continue
+        try:
+            start_for_repository(repo, run_id=row.workflow_run_id, github=github)
+        except InvestigationRejected as exc:
+            if exc.code == DAILY_LIMIT:
+                full.add(repo.organization_id)
+            elif not exc.code:  # the run itself no longer qualifies (fork, not failed, bot...)
+                row.delete()
+            continue  # repository busy, paused, allowlist: try again later
+        except GitHubError as exc:
+            if exc.status == 404:
+                row.delete()
+            logger.warning("waiting run %s on %s: %s", row.workflow_run_id, repo.full_name, exc)
+            continue
+        row.delete()
+        started += 1
+        logger.info("started waiting run %s on %s", row.workflow_run_id, repo.full_name)
+    return started
 
 
 def _check_run(run: WorkflowRun) -> None:
@@ -99,7 +174,7 @@ def start_for_repository(
     try:
         check_intake(repository)  # pause, allowlist, one active per repo, daily cap (locked)
     except IntakeRefused as exc:
-        raise InvestigationRejected(str(exc)) from exc
+        raise InvestigationRejected(str(exc), code=exc.code, run=run) from exc
     try:
         with transaction.atomic():
             investigation = Investigation.objects.create(
@@ -277,7 +352,17 @@ def poll_missed_failures(github: Any) -> int:
                 continue
             try:
                 start_for_repository(repo, run_id=run_id, github=github)
-            except (InvestigationRejected, GitHubError) as exc:
+            except InvestigationRejected as exc:
+                waiting = wait_for_capacity(repo, exc)
+                logger.info(
+                    "missed run %s on %s not started%s: %s",
+                    run_id,
+                    repo.full_name,
+                    " (waiting for the daily limit)" if waiting else "",
+                    exc,
+                )
+                continue
+            except GitHubError as exc:
                 logger.info("missed run %s on %s not started: %s", run_id, repo.full_name, exc)
                 continue
             logger.info("started missed run %s on %s", run_id, repo.full_name)

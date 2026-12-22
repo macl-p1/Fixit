@@ -8,6 +8,7 @@ import { SecondsAgo, UpdatedAgo } from "@/components/Live";
 import { ErrorBanner, LoadingBlock } from "@/components/States";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useDashboard, useInstallations } from "@/lib/queries";
+import { WaitingRuns } from "@/components/dashboard/WaitingRuns";
 import { useNow } from "@/lib/useNow";
 
 function FirstRun({ installed, connected }: { installed: boolean; connected: boolean }) {
@@ -94,7 +95,9 @@ export default function DashboardPage() {
           <ErrorBanner message={dashboard.error.message} onRetry={() => void dashboard.refetch()} />
         ) : !d ? (
           <LoadingBlock height={360} />
-        ) : d.total_investigations === 0 ? (
+        ) : null}
+        {d && !dashboard.isError ? <WaitingRuns runs={d.waiting_runs ?? []} now={now} /> : null}
+        {dashboard.isError || !d ? null : d.total_investigations === 0 ? (
           <FirstRun installed={(installations.data?.results.length ?? 0) > 0} connected={d.connected_repositories > 0} />
         ) : (
           <>

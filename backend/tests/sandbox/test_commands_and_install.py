@@ -15,6 +15,7 @@ from apps.sandbox_service.install import install_commands
 
 VENV = ["python", "-m", "venv", "--system-site-packages", "/deps/venv"]
 PIP = ["/deps/venv/bin/pip", "install", "--no-input"]
+PIP_UPGRADE = [*PIP, "pip>=25.1"]  # pip learned --group in 25.1
 
 
 @pytest.mark.parametrize(
@@ -93,11 +94,39 @@ def test_requirements_files_are_installed_in_order(tmp_path: Path) -> None:
     repo = make_repo(
         tmp_path, {"requirements.txt": "x", "requirements-dev.txt": "y", "setup.py": ""}
     )
+    # field test S11: the project itself is installed too (setup.py here), after the files
     assert install_commands(repo) == [
         VENV,
         [*PIP, "-r", "requirements-dev.txt"],
         [*PIP, "-r", "requirements.txt"],
+        [*PIP, "-e", "."],
     ]
+
+
+def test_requirements_plus_a_src_layout_project_installs_both(tmp_path: Path) -> None:
+    """Field test S11 (itsdangerous): requirements-dev.txt held only the test tools, and the
+    package under src/ was never installed, so no test could import it."""
+    repo = make_repo(
+        tmp_path,
+        {
+            "requirements-dev.txt": "pytest",
+            "pyproject.toml": "[project]\nname='a'\n[project.optional-dependencies]\ntest=['x']\n"
+            "[dependency-groups]\ntests=['y']\n",
+        },
+    )
+    assert install_commands(repo) == [
+        VENV,
+        [*PIP, "-r", "requirements-dev.txt"],
+        PIP_UPGRADE,
+        [*PIP, "--group", "tests", "-e", ".[test]"],
+    ]
+
+
+def test_requirements_without_a_project_install_only_the_files(tmp_path: Path) -> None:
+    repo = make_repo(
+        tmp_path, {"requirements.txt": "x", "pyproject.toml": "[tool.ruff]\nline-length=100\n"}
+    )
+    assert install_commands(repo) == [VENV, [*PIP, "-r", "requirements.txt"]]
 
 
 def test_pyproject_with_test_extra(tmp_path: Path) -> None:
@@ -273,8 +302,6 @@ def test_rerun_check_refuses_other_or_unsafe_options(extra: list[str]) -> None:
 
 
 # -- dependency groups (PEP 735), field test itsdangerous 2026-12-22 --------------------------
-
-PIP_UPGRADE = [*PIP, "pip>=25.1"]  # pip learned --group in 25.1
 
 
 @pytest.mark.parametrize("group", ["tests", "test", "testing"])

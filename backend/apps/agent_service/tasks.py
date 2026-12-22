@@ -101,8 +101,18 @@ def start_from_webhook(repository_id: int, run_id: int) -> dict[str, Any]:
             repository, run_id=run_id, github=get_github_client()
         )
     except services.InvestigationRejected as exc:
+        if services.wait_for_capacity(repository, exc):
+            return {"outcome": f"waiting: {exc}"}
         return {"outcome": f"rejected: {exc}"}
     return {"outcome": "started", "investigation": investigation.pk}
+
+
+@shared_task(name="agent.start_waiting_runs")
+def start_waiting_runs_task() -> int:
+    """Start runs that waited for the daily limit once there's room (every 5 minutes)."""
+    from apps.github_integration.factory import get_github_client as github_client
+
+    return services.start_waiting_runs(github_client())
 
 
 @shared_task(name="agent.reap_stuck_investigations")

@@ -214,3 +214,32 @@ class IntakeSwitch(models.Model):
 
     def __str__(self) -> str:
         return "paused" if self.paused else "running"
+
+
+class WaitingRun(models.Model):
+    """A failed run refused only because the organization's daily limit was reached. Shown on
+    the dashboard ("daily limit reached") and started by ``agent.start_waiting_runs`` once the
+    24-hour window has room (field test, 2026-12-22). Not an investigation: it doesn't count
+    toward the limit and has no status of its own."""
+
+    repository = models.ForeignKey(
+        Repository, on_delete=models.CASCADE, related_name="waiting_runs"
+    )
+    workflow_run_id = models.BigIntegerField()
+    workflow_name = models.CharField(max_length=200, blank=True)
+    branch = models.CharField(max_length=255, blank=True)
+    commit_sha = models.CharField(max_length=40, blank=True)
+    reason = models.CharField(max_length=300)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at",)
+        constraints = (
+            models.UniqueConstraint(
+                fields=("repository", "workflow_run_id"), name="one_waiting_row_per_run"
+            ),
+        )
+
+    def __str__(self) -> str:
+        return f"{self.repository_id}:{self.workflow_run_id} waiting"

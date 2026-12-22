@@ -9,7 +9,7 @@ from apps.organizations.services import scope_to_user
 from apps.pull_requests.models import PullRequest
 from apps.repositories.models import Repository
 
-from .models import Investigation, ProposedFix, ValidationStatus
+from .models import Investigation, ProposedFix, ValidationStatus, WaitingRun
 from .models import InvestigationStatus as S
 
 FAILED_STATUSES = (S.FAILED, S.UNABLE_TO_FIX)
@@ -42,7 +42,11 @@ def dashboard_summary(
     pull_requests = scope_to_user(
         PullRequest.objects.all(), user, org_path="investigation__repository__organization"
     )
+    waiting = scope_to_user(
+        WaitingRun.objects.select_related("repository"), user, org_path="repository__organization"
+    )
     if organization_id is not None:
+        waiting = waiting.filter(repository__organization_id=organization_id)
         investigations = investigations.filter(repository__organization_id=organization_id)
         repositories = repositories.filter(organization_id=organization_id)
         pull_requests = pull_requests.filter(
@@ -62,6 +66,7 @@ def dashboard_summary(
     ).count()
 
     return {
+        "waiting_runs": list(waiting.order_by("created_at")[:50]),
         "connected_repositories": repositories.count(),
         "total_investigations": sum(by_status.values()),
         "successful_fixes": by_status[S.COMPLETED] - partial,

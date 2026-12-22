@@ -1,6 +1,6 @@
 """How dependencies are installed in the sandbox venv (SPEC §3.6).
 
-Requirement files win. Without them, a packaged project (``[project]`` in pyproject.toml, or
+Requirement files first. Then a packaged project (``[project]`` in pyproject.toml, or
 setup.py) is installed editable, with its ``test`` extra when it declares one, and with its test
 dependency group (PEP 735 ``[dependency-groups]`` named ``tests``, ``test`` or ``testing``) when it
 has one. ``pip install --group`` needs pip 25.1, so pip is upgraded in the venv first (from PyPI,
@@ -28,10 +28,11 @@ def _pyproject(root: Path) -> dict[str, object]:
 
 def install_commands(root: Path) -> list[list[str]]:
     commands = [list(VENV)]
+    # Requirement files first; the project itself is still installed after them (field test
+    # S11: requirements-dev.txt often holds only the test tools, and a src/ package that isn't
+    # installed can't be imported by any test).
     requirements = sorted(p.name for p in root.glob("requirements*.txt") if p.is_file())
-    if requirements:
-        commands += [[*PIP, "-r", name] for name in requirements]
-        return commands
+    commands += [[*PIP, "-r", name] for name in requirements]
     data = _pyproject(root)
     project = data.get("project")
     groups = data.get("dependency-groups")

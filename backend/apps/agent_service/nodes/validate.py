@@ -15,7 +15,7 @@ from apps.investigations.models import Investigation, ProposedFix, ValidationSta
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import max_patch_attempts
 from apps.sandbox_service.ci_env import ci_environment
-from apps.sandbox_service.commands import check_command, is_pytest
+from apps.sandbox_service.commands import DEFAULT_CHECK, check_command, is_pytest
 from apps.sandbox_service.install import install_commands
 from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
 from apps.sandbox_service.services import write_archive
@@ -166,6 +166,17 @@ def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     if ctx.deps.sandbox is None:
         return {}
     inv = ctx.investigation
+    step = unsupported_step(state.get("parsed_log", {}))
+    if step:
+        ctx.summary = "the failing step isn't a check BuildFix can run"
+        return {
+            "final_status": S.UNABLE_TO_FIX,
+            "status_reason": (
+                f"The failing CI step (`{step}`) isn't a check BuildFix can run: BuildFix "
+                "reproduces and fixes failing pytest, ruff, flake8 and mypy checks. Nothing was "
+                "run in the sandbox and no fix is proposed."
+            )[:500],
+        }
     if latest_baseline(inv) is None:
         workspace = ctx.workspace()
         command = check_command(state.get("parsed_log", {}).get("command"))
@@ -206,7 +217,20 @@ def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     if baseline.exit_code == 0 and not baseline.timed_out:
         ctx.summary = "baseline passed: not reproducible"
         return {"final_status": S.UNABLE_TO_FIX, "status_reason": NOT_REPRODUCIBLE}
-    missing = missing_test_dependencies(baseline, ctx.workspace().root)
+    root = ctx.workspace().root
+    own = own_package_not_installed(baseline, root)
+    if own:
+        ctx.summary = f"baseline: no test could run, the package `{own}` can't be imported"
+        return {
+            "final_status": S.UNABLE_TO_FIX,
+            "status_reason": (
+                f"The project's tests can't run in the sandbox: its own package `{own}` (under "
+                "src/) isn't installed, so pytest stopped before running any test. BuildFix "
+                "installs the project when pyproject.toml has a [project] table or there is a "
+                "setup.py."
+            )[:500],
+        }
+    missing = missing_test_dependencies(baseline, root)
     if missing:
         names = ", ".join(f"`{m}`" for m in missing)
         ctx.summary = f"baseline: no test could run, missing {names}"
@@ -221,6 +245,27 @@ def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         }
     ctx.summary = f"reproduced: exit {baseline.exit_code} ({baseline.junit or 'no junit'})"
     return {"reproduction": redact(baseline.output_tail or "")[-REPRODUCTION_CHARS:]}
+
+
+# A step that mentions one of these is a Python check BuildFix can't run as written (tox, uv,
+# make...): the default `python -m pytest -q` stands in for it.
+_PYTHON_TOOL = re.compile(
+    r"\b(?:pytest|py\.test|tox|nox|python3?|unittest|mypy|ruff|flake8|pylint|pyright|hatch|"
+    r"poetry|pdm|uv|uvx|pip|make|coverage)\b"
+)
+
+
+def unsupported_step(parsed_log: dict[str, Any]) -> str:
+    """Field test S12: the failing step's command, when it clearly isn't a Python check (a
+    shell test, a build or release step): not an allowed check, no failing tests in the log,
+    and no Python tool named. Running the default pytest instead would "pass" and blame the
+    environment. "" otherwise."""
+    raw = str(parsed_log.get("command") or "").strip()
+    if not raw or parsed_log.get("failing_tests"):
+        return ""
+    if check_command(raw) != DEFAULT_CHECK or _PYTHON_TOOL.search(raw):
+        return ""
+    return redact(raw)[:200]
 
 
 _NO_MODULE = re.compile(r"ModuleNotFoundError: No module named '([A-Za-z_][\w.]*)'")
@@ -243,6 +288,22 @@ def missing_test_dependencies(baseline: SandboxRun, root: Path) -> list[str]:
             if (base / top).is_dir() or (base / f"{top}.py").is_file():
                 return []
     return list(dict.fromkeys(tops))
+
+
+def own_package_not_installed(baseline: SandboxRun, root: Path) -> str:
+    """Field test S11: no test ran because the repository's own src/ package can't be imported
+    at all (``No module named 'pkg'``, not a submodule), which means it isn't installed, not
+    that the code is wrong. "" when the run says anything else."""
+    results = baseline.test_results or []
+    if not results or not all(t.get("collection_error") for t in results):
+        return ""
+    names = set(_NO_MODULE.findall(baseline.output_tail or ""))
+    if len(names) != 1:
+        return ""
+    (name,) = names
+    if "." in name or (root / name).exists() or (root / f"{name}.py").exists():
+        return ""
+    return name if (root / "src" / name).is_dir() else ""
 
 
 def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:

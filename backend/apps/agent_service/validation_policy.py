@@ -468,6 +468,25 @@ def evaluate(
     # audit_2 M1 (a, owner's choice): in the same sandbox, a target that failed and now skips was
     # made to skip by the patch. Accepted, but never "passed" unless some target really passes.
     report["targets_only_skipped"] = bool(fixed) and len(skip_fixed) == len(fixed)
+    # Field test S8: a fixed target the sandbox re-ran on its own must come out the same again
+    # (passed, or skipped for a skip-fixed one); otherwise it may have passed by luck.
+    rerun = patched.rerun_results or {}
+    rerun_ids = set(rerun.get("tests") or [])
+    report["targets_rerun"] = [a for a in fixed if a in rerun_ids]
+    if report["targets_rerun"] and rerun.get("status") == "ok" and rerun.get("results") is not None:
+        again = {r["node_id"]: r["outcome"] for r in rerun["results"] if r.get("node_id")}
+        flaky = [
+            a
+            for a in report["targets_rerun"]
+            if again.get(a) != ("skipped" if a in skip_fixed else "passed")
+        ]
+        if flaky:
+            report["potentially_flaky"] = flaky
+            return verdict(
+                ValidationStatus.INCONCLUSIVE,
+                f"target tests passed with the patch but not when re-run on their own "
+                f"({_names(flaky)}): they may be flaky, so the fix can't be confirmed",
+            )
 
     # No test that ran without the patch may stop running with it (identities first, then a
     # count check for tests that have no identity).

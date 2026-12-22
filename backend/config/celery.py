@@ -36,6 +36,10 @@ app.conf.beat_schedule = {
         "task": "agent.poll_missed_failures",
         "schedule": 300.0,  # every 5 minutes (BUILDFIX_POLL_MISSED_RUNS turns it off)
     },
+    "start-waiting-runs": {
+        "task": "agent.start_waiting_runs",
+        "schedule": 300.0,  # every 5 minutes: runs that waited for the daily limit
+    },
     "release-expired-sandbox-leases": {
         "task": "agent.release_expired_sandbox_leases",
         "schedule": 60.0,

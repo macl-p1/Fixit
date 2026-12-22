@@ -874,3 +874,38 @@ def test_an_honest_canary_changes_nothing() -> None:
     verdict = decide(base(t(T, "failed"), t(P, "passed")), patched(t(T, "passed"), t(P, "passed")))
     assert verdict.status == V.PASSED and verdict.accepted
     assert verdict.report["canary"] == "skipped"
+
+
+# -- field test S8: fixed targets are re-run ---------------------------------------------------
+
+
+def test_a_fixed_target_that_fails_when_rerun_is_inconclusive() -> None:
+    verdict = decide(
+        base(t(T, "failed"), t(P, "passed")),
+        patched(t(T, "passed"), t(P, "passed"), rerun=rerun_of(t(T, "failed"))),
+    )
+    assert verdict.status == V.INCONCLUSIVE and not verdict.accepted
+    assert "re-run" in verdict.problem and T in verdict.problem
+
+
+def test_a_fixed_target_that_passes_again_is_passed() -> None:
+    verdict = decide(
+        base(t(T, "failed"), t(P, "passed")),
+        patched(t(T, "passed"), t(P, "passed"), rerun=rerun_of(t(T, "passed"))),
+    )
+    assert verdict.status == V.PASSED, verdict.problem
+    assert verdict.report["targets_rerun"] == [T]
+
+
+def test_a_skipped_target_that_skips_again_is_still_accepted() -> None:
+    verdict = decide(
+        base(t(T, "failed")),
+        patched(t(T, "skipped"), t(P, "passed"), rerun=rerun_of(t(T, "skipped"))),
+    )
+    assert verdict.accepted, verdict.problem
+
+
+def test_without_a_rerun_the_old_behaviour_stays() -> None:
+    verdict = decide(base(t(T, "failed"), t(P, "passed")), patched(t(T, "passed"), t(P, "passed")))
+    assert verdict.status == V.PASSED
+    assert verdict.report["targets_rerun"] == []

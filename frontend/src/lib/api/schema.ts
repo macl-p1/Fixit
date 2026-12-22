@@ -491,6 +491,7 @@ export interface components {
                 [key: string]: number;
             };
             recent_activity: components["schemas"]["InvestigationList"][];
+            waiting_runs: components["schemas"]["WaitingRun"][];
         };
         /**
          * @description * `running` - Running
@@ -879,6 +880,18 @@ export interface components {
          * @enum {string}
          */
         ValidationStatusEnum: "pending" | "passed" | "passed_with_preexisting_failures" | "failed" | "inconclusive" | "patch_failed" | "rejected";
+        /** @description A run refused by the daily limit that starts on its own once there's room. */
+        WaitingRun: {
+            readonly id: number;
+            readonly repository: string;
+            readonly workflow_run_id: number;
+            readonly workflow_name: string;
+            readonly branch: string;
+            readonly commit_sha: string;
+            readonly reason: string;
+            /** Format: date-time */
+            readonly created_at: string;
+        };
     };
     responses: never;
     parameters: never;

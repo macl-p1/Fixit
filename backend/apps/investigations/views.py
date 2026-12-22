@@ -21,7 +21,7 @@ from apps.organizations.scoping import OrgScopedReadOnlyViewSet, int_param
 from apps.organizations.services import is_org_admin
 
 from .intake import IntakeRefused, check_intake
-from .models import Investigation, InvestigationStatus
+from .models import Investigation, InvestigationStatus, WaitingRun
 from .serializers import (
     InvestigationDetailSerializer,
     InvestigationListSerializer,
@@ -125,6 +125,26 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
         return Response(InvestigationLogsSerializer(self.get_object()).data)
 
 
+class WaitingRunSerializer(serializers.ModelSerializer[WaitingRun]):
+    """A run refused by the daily limit that starts on its own once there's room."""
+
+    repository = serializers.CharField(source="repository.full_name", read_only=True)
+
+    class Meta:
+        model = WaitingRun
+        fields = (
+            "id",
+            "repository",
+            "workflow_run_id",
+            "workflow_name",
+            "branch",
+            "commit_sha",
+            "reason",
+            "created_at",
+        )
+        read_only_fields = fields
+
+
 DashboardSerializer = inline_serializer(
     "Dashboard",
     {
@@ -137,6 +157,7 @@ DashboardSerializer = inline_serializer(
         "pull_requests_created": serializers.IntegerField(),
         "by_status": serializers.DictField(child=serializers.IntegerField()),
         "recent_activity": InvestigationListSerializer(many=True),
+        "waiting_runs": WaitingRunSerializer(many=True),
     },
 )
 
@@ -150,4 +171,5 @@ class DashboardView(APIView):
         summary["recent_activity"] = InvestigationListSerializer(
             summary["recent_activity"], many=True
         ).data
+        summary["waiting_runs"] = WaitingRunSerializer(summary["waiting_runs"], many=True).data
         return Response(summary)

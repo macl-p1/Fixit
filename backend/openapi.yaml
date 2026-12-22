@@ -798,6 +798,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InvestigationList'
+        waiting_runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/WaitingRun'
       required:
       - by_status
       - connected_repositories
@@ -808,6 +812,7 @@ components:
       - recent_activity
       - successful_fixes
       - total_investigations
+      - waiting_runs
     ExecutionStatusEnum:
       enum:
       - running
@@ -1754,6 +1759,45 @@ components:
         * `inconclusive` - Inconclusive
         * `patch_failed` - Patch did not apply
         * `rejected` - Rejected by patch rules
+    WaitingRun:
+      type: object
+      description: A run refused by the daily limit that starts on its own once there's
+        room.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        repository:
+          type: string
+          readOnly: true
+        workflow_run_id:
+          type: integer
+          readOnly: true
+        workflow_name:
+          type: string
+          readOnly: true
+        branch:
+          type: string
+          readOnly: true
+        commit_sha:
+          type: string
+          readOnly: true
+        reason:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - branch
+      - commit_sha
+      - created_at
+      - id
+      - reason
+      - repository
+      - workflow_name
+      - workflow_run_id
   securitySchemes:
     cookieAuth:
       type: apiKey

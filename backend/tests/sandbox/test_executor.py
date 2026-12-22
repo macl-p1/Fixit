@@ -544,6 +544,32 @@ def test_too_many_new_failures_are_not_rerun() -> None:
     assert not [e for e in client.events if "junit-rerun" in e]
 
 
+def test_fixed_tests_are_rerun_too() -> None:
+    """Field test S8: a baseline failure that now passes is re-run on its own as well, so a
+    flaky target that passed once by luck can't count as fixed."""
+    client = FakeClient(failing, junit=REAL, files={"/tmp/junit-rerun.xml": RERUN})
+    known = [
+        "tests/test_a.py::test_fail",
+        "tests/test_a.py::test_err",
+        "tests/test_a.py::test_pass",
+    ]
+    result = DockerExecutor(client=client, limits=LIMITS).run(job_with(known))
+    rerun = result.rerun or {}
+    assert rerun["tests"] == ["tests/test_a.py::test_param[2]", "tests/test_a.py::test_pass"]
+
+
+def test_fixed_tests_alone_are_rerun() -> None:
+    client = FakeClient(failing, junit=REAL, files={"/tmp/junit-rerun.xml": RERUN})
+    known = [
+        "tests/test_a.py::test_fail",
+        "tests/test_a.py::test_err",
+        "tests/test_a.py::test_param[2]",
+        "tests/test_a.py::test_pass",
+    ]
+    result = DockerExecutor(client=client, limits=LIMITS).run(job_with(known))
+    assert (result.rerun or {})["tests"] == ["tests/test_a.py::test_pass"]
+
+
 def job_with(known: list[str]) -> SandboxJob:
     base = job()
     base.known_failures = known
