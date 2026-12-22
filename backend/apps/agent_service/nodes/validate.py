@@ -154,6 +154,61 @@ def needs_baseline(inv: Investigation, check: list[str]) -> bool:
     )
 
 
+REPRODUCTION_CHARS = 6000
+
+
+def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
+    """Run the failing check in the sandbox before any diagnosis (item 3, 2026-12-22), so the
+    root cause and the patch are written against real output. This is the run's baseline:
+    validation reuses it. Code decides what runs; the model gets only the redacted output.
+    A check that passes or can't install stops here, before any tokens go to a patch."""
+    if ctx.deps.sandbox is None:
+        return {}
+    inv = ctx.investigation
+    if latest_baseline(inv) is None:
+        workspace = ctx.workspace()
+        command = check_command(state.get("parsed_log", {}).get("command"))
+        archive = write_archive(
+            workspace.root, investigation_id=inv.pk, run_number=inv.run_number, label="baseline"
+        )
+        SandboxRun.objects.get_or_create(
+            investigation=inv,
+            run_number=inv.run_number,
+            attempt_number=1,
+            kind=RunKind.BASELINE,
+            defaults={
+                "archive": archive,
+                "check_command": command,
+                "install_commands": install_commands(workspace.root),
+                "ci_env": ci_environment(workspace.root, inv.workflow_name),
+            },
+        )
+        ctx.deps.sandbox.submit(inv.pk, inv.run_number, 1)
+    baseline = latest_baseline(inv)
+    while baseline is None or not baseline.is_done:
+        ctx.summary = "waiting for the sandbox to reproduce the failure"
+        interrupt({"waiting_for": "sandbox", "investigation": inv.pk, "attempt": 1})
+        baseline = latest_baseline(inv)
+    if baseline.status == RunStatus.ERROR:
+        ctx.summary = f"sandbox error: {baseline.error[:150]}"
+        return {
+            "final_status": S.FAILED,
+            "status_reason": f"Sandbox error: {baseline.error}"[:500],
+            "retryable": True,
+        }
+    if not baseline.install_ok:
+        ctx.summary = "baseline: dependencies could not be installed"
+        return {
+            "final_status": S.UNABLE_TO_FIX,
+            "status_reason": "The repository's dependencies could not be installed in the sandbox.",
+        }
+    if baseline.exit_code == 0 and not baseline.timed_out:
+        ctx.summary = "baseline passed: not reproducible"
+        return {"final_status": S.UNABLE_TO_FIX, "status_reason": NOT_REPRODUCIBLE}
+    ctx.summary = f"reproduced: exit {baseline.exit_code} ({baseline.junit or 'no junit'})"
+    return {"reproduction": redact(baseline.output_tail or "")[-REPRODUCTION_CHARS:]}
+
+
 def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     inv = ctx.investigation
     attempt = _attempt(ctx)

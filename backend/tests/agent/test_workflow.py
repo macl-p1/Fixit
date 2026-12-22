@@ -180,6 +180,7 @@ def test_happy_path_diagnoses_and_produces_a_patch(
         "fetch_failure_logs",
         "analyze_logs",
         "retrieve_repository_context",
+        "reproduce_failure",
         "identify_root_cause",
         "generate_patch",
         "finalize_investigation",
@@ -529,3 +530,41 @@ def test_a_refused_workflow_or_conftest_change_brings_guidance(
     second = patch_calls[1].user
     assert "Leave failures that need an environment change" in second
     assert "Leave failures that need an environment change" not in patch_calls[0].user
+
+
+def test_snippet_edits_become_the_patch(investigation: Investigation, github: FakeGitHub) -> None:
+    from apps.agent_service.schemas import FileEdit
+    from apps.investigations.models import ProposedFix
+
+    bad = PatchProposal(
+        edits=[FileEdit(path="src/shop/cart.py", find="sum(items) * 2", replace="sum(items)")],
+        explanation="wrong snippet",
+        files_changed=["src/shop/cart.py"],
+    )
+    good = PatchProposal(
+        edits=[FileEdit(path="src/shop/cart.py", find="sum(items) + 1", replace="sum(items)")],
+        explanation="Drop the + 1.",
+        files_changed=["src/shop/cart.py"],
+    )
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, bad, good])
+    run(investigation, llm, github)
+    fixes = list(ProposedFix.objects.filter(investigation=investigation).order_by("attempt_number"))
+    assert fixes[0].validation_status == "patch_failed"
+    assert "not found in src/shop/cart.py" in fixes[0].validation_output
+    second_prompt = [c for c in llm.calls if c.schema is PatchProposal][1].user
+    assert "not found in src/shop/cart.py" in second_prompt
+    assert fixes[1].patch.startswith("--- a/src/shop/cart.py\n+++ b/src/shop/cart.py\n")
+    assert "+    return sum(items)\n" in fixes[1].patch
+    assert fixes[1].validation_status != "patch_failed"
+
+
+def test_root_cause_and_patch_use_the_strong_model_when_there_is_one(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    """Per-step models (2026-12-22): analysis and context on the everyday model, root cause and
+    patch on the strong one."""
+    everyday = FakeLLMClient([ANALYSIS, CONTEXT_STEP])
+    strong = FakeLLMClient([ROOT, GOOD])
+    run_agent(investigation.pk, deps=AgentDeps(llm=everyday, github=github, strong_llm=strong))
+    assert [c.schema.__name__ for c in everyday.calls] == ["ErrorAnalysis", "ContextReport"]
+    assert [c.schema.__name__ for c in strong.calls] == ["RootCause", "PatchProposal"]

@@ -252,10 +252,7 @@ def test_baseline_that_passes_means_not_reproducible(
     investigation.refresh_from_db()
     assert investigation.status == S.UNABLE_TO_FIX
     assert "passed in the sandbox without any change" in investigation.status_reason
-    assert (
-        ProposedFix.objects.get(investigation=investigation).validation_status
-        != ValidationStatus.PASSED
-    )
+    assert not ProposedFix.objects.filter(investigation=investigation).exists()  # stopped early
 
 
 def test_dependencies_that_will_not_install(
@@ -308,20 +305,28 @@ def test_pauses_for_the_sandbox_and_resumes(
 ) -> None:
     sandbox = DeferredSandbox()
     llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    # First pause: reproducing the failure (the baseline) before any diagnosis.
     result = run(investigation, llm, github, sandbox)
     investigation.refresh_from_db()
-    assert investigation.status == S.VALIDATING
+    assert investigation.status == S.ANALYZING
     assert "__interrupt__" in result
     assert sandbox.submitted == [(investigation.pk, 1, 1)]
-    assert (
-        SandboxRun.objects.filter(investigation=investigation, status=RunStatus.QUEUED).count() == 2
-    )
+    queued = SandboxRun.objects.filter(investigation=investigation, status=RunStatus.QUEUED)
+    assert list(queued.values_list("kind", flat=True)) == ["baseline"]
 
     # A spurious wake-up while the sandbox is still busy just pauses again, without resubmitting.
     run(investigation, llm, github, sandbox)
     assert sandbox.submitted == [(investigation.pk, 1, 1)]
 
-    execute_pending_runs(investigation.pk, 1, 1, ScriptedExecutor(baseline=FAIL, patched=[PASS]))
+    execute_pending_runs(investigation.pk, 1, 1, executor)
+    # Second pause: validating the patch (the baseline is reused, only the patched run queues).
+    run(investigation, llm, github, sandbox)
+    investigation.refresh_from_db()
+    assert investigation.status == S.VALIDATING
+    assert list(queued.values_list("kind", flat=True)) == ["patched"]
+
+    execute_pending_runs(investigation.pk, 1, 1, executor)
     run(investigation, llm, github, sandbox)  # what the sandbox task's wake-up does
     investigation.refresh_from_db()
     fix = ProposedFix.objects.get(investigation=investigation)
@@ -446,7 +451,8 @@ def test_baseline_runs_on_the_first_attempt_that_reaches_the_sandbox(
     kinds = list(
         SandboxRun.objects.filter(investigation=investigation).values_list("attempt_number", "kind")
     )
-    assert sorted(kinds) == [(2, "baseline"), (2, "patched")]
+    # Item 3: the baseline runs before any patch (attempt 1); attempt 2's patch reuses it.
+    assert sorted(kinds) == [(1, "baseline"), (2, "patched")]
 
 
 def test_needs_baseline(investigation: Investigation) -> None:
@@ -674,3 +680,70 @@ def test_environment_guidance_stays_for_every_later_attempt(
     assert guidance not in patch_calls[0].user
     assert guidance in patch_calls[1].user
     assert guidance in patch_calls[2].user  # after a sandbox failure, not a refusal
+
+
+# -- item 3 (2026-12-22): reproduce the failure in the sandbox before diagnosing -----------------
+
+
+def test_the_failure_is_reproduced_before_the_diagnosis(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(executor))
+    assert executor.jobs[0].label.endswith("baseline")  # before any patch
+    root_call = next(c for c in llm.calls if c.schema.__name__ == "RootCause")
+    assert "assert 4 == 3" in root_call.user  # the model sees the real sandbox output
+    patch_call = next(c for c in llm.calls if c.schema.__name__ == "PatchProposal")
+    assert "assert 4 == 3" in patch_call.user
+    baselines = SandboxRun.objects.filter(investigation=investigation, kind=RunKind.BASELINE)
+    assert baselines.count() == 1  # reused by validation, not run twice
+    investigation.refresh_from_db()
+    assert investigation.status == S.COMPLETED
+
+
+def test_a_failure_that_does_not_reproduce_stops_before_any_diagnosis(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=PASS, patched=[])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP])
+    run(investigation, llm, github, InlineSandbox(executor))
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert [c.schema.__name__ for c in llm.calls] == ["ErrorAnalysis", "ContextReport"]
+
+
+# -- item 4 (2026-12-22): a patch that only edits the failing test is refused --------------------
+
+TEST_ONLY = GOOD.model_copy(
+    update={
+        "patch": (
+            "--- a/tests/test_cart.py\n+++ b/tests/test_cart.py\n@@ -1,5 +1,5 @@\n"
+            " from shop.cart import cart_total\n \n \n def test_total():\n"
+            "-    assert cart_total([1, 2]) == 3\n+    assert cart_total([1, 2]) == 4\n"
+        ),
+        "files_changed": ["tests/test_cart.py"],
+    }
+)
+
+
+def test_a_patch_that_only_edits_the_failing_test_is_refused(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, TEST_ONLY, GOOD])
+    run(investigation, llm, github, InlineSandbox(executor))
+    fixes = list(ProposedFix.objects.filter(investigation=investigation).order_by("attempt_number"))
+    assert fixes[0].validation_status == ValidationStatus.REJECTED
+    assert "only changes the failing test" in fixes[0].validation_output
+    assert fixes[1].validation_status == ValidationStatus.PASSED
+    assert "src/shop/cart.py" in fixes[1].patch
+
+
+@override_settings(BUILDFIX_ALLOW_TEST_ONLY_FIXES=True)
+def test_test_only_fixes_can_be_allowed(investigation: Investigation, github: FakeGitHub) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, TEST_ONLY])
+    run(investigation, llm, github, InlineSandbox(executor))
+    fix = ProposedFix.objects.get(investigation=investigation)
+    assert fix.validation_status == ValidationStatus.PASSED

@@ -35,6 +35,7 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
   const [value, setValue] = useState("");
   const [provider, setProvider] = useState<Provider>("openai");
   const [model, setModel] = useState("");
+  const [strongModel, setStrongModel] = useState("");
   const [confirm, setConfirm] = useState<Schemas["LLMKey"] | null>(null);
 
   const keys = list.data?.keys ?? [];
@@ -43,8 +44,9 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
   const openrouter = provider === "openrouter";
   const valid = looksLikeKey(value, provider);
   const modelOk = !hasModel || looksLikeModelId(model);
+  const strongOk = strongModel.trim() === "" || /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(strongModel.trim());
   const orgScope = scope === "organization";
-  const canSubmit = valid && modelOk && !save.isPending && (!orgScope || organization !== undefined);
+  const canSubmit = valid && modelOk && strongOk && !save.isPending && (!orgScope || organization !== undefined);
   const providerName = spec.name;
   const choose = (next: typeof provider) => {
     setProvider(next);
@@ -135,6 +137,7 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
               ...(orgScope ? { organization } : {}),
               provider,
               ...(hasModel ? { model: model.trim() } : {}),
+              ...(strongModel.trim() ? { strong_model: strongModel.trim() } : {}),
             },
             { onSuccess: () => setValue("") },
           );
@@ -220,6 +223,21 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
             </div>
           </>
         ) : null}
+        <label className="bf-field" style={{ maxWidth: 520, marginBottom: 12 }}>
+          <span className="bf-label">Model for diagnosis and patches (optional)</span>
+          <input
+            className="bf-input"
+            aria-label="Model for diagnosis and patches"
+            spellCheck={false}
+            placeholder={hasModel ? "same as the model above" : "same as BuildFix's model"}
+            value={strongModel}
+            onChange={(e) => setStrongModel(e.target.value)}
+            aria-invalid={!strongOk}
+          />
+          <span className="bf-hint">
+            A stronger model for finding the root cause and writing the fix; the cheaper one does the rest.
+          </span>
+        </label>
         <label className="bf-field" style={{ maxWidth: 520 }}>
           <span className="bf-label">{replacing ? "Replace the key" : `${providerName} API key`}</span>
           <input

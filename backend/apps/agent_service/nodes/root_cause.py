@@ -10,6 +10,15 @@ from ..schemas import RootCause
 from .base import NodeContext, as_json, file_block, system_prompt
 
 
+def _reproduction(state: AgentState) -> str:
+    text = state.get("reproduction", "")
+    if not text:
+        return ""
+    return "The failing check, run in BuildFix's sandbox before any change:\n" + untrusted(
+        "sandbox_run", text
+    )
+
+
 def identify_root_cause(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     context = state.get("repository_context", {})
     files = "\n\n".join(file_block(p, c) for p, c in context.get("files", {}).items())
@@ -23,9 +32,10 @@ def identify_root_cause(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         if state.get("parsed_log", {}).get("failing_tests")
         else "(none reported)",
         log=untrusted("ci_log", state["logs"]),
+        reproduction=_reproduction(state),
         files=files or "(no files)",
     )
-    result = ctx.deps.llm.structured(
+    result = ctx.deps.reasoning_llm.structured(
         system=system_prompt("identify_root_cause"),
         user=user,
         schema=RootCause,

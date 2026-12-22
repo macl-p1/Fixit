@@ -39,7 +39,23 @@ class RootCause(BaseModel):
     )
 
 
+class FileEdit(BaseModel):
+    path: str = Field(description="Repository-relative path of the file to change.")
+    find: str = Field(
+        description="Exact text to replace, copied from the file (it must appear exactly once). "
+        "Empty only to create a new file."
+    )
+    replace: str = Field(description="The text that replaces it.")
+
+
 class PatchProposal(BaseModel):
-    patch: str = Field(description="A unified diff (git style: --- a/path, +++ b/path, @@ hunks).")
+    edits: list[FileEdit] = Field(
+        default_factory=list,
+        description="The change as find/replace edits; BuildFix turns them into a diff.",
+    )
+    patch: str = Field(
+        default="",
+        description="Leave empty. (A unified diff is still accepted when there are no edits.)",
+    )
     explanation: str = Field(description="What the patch changes and why it fixes the failure.")
     files_changed: list[str]

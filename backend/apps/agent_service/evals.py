@@ -63,6 +63,11 @@ class FixtureGitHub:
     def download_tarball(self, installation_id: int, full_name: str, sha: str) -> bytes:
         return tarball_from_dir(self.case_dir / "repo")
 
+    def list_recent_failed_runs(
+        self, installation_id: int, full_name: str, since: Any
+    ) -> list[int]:
+        return []
+
     # Pull requests are faked: the eval never writes to GitHub.
     def get_commit(self, installation_id: int, full_name: str, sha: str) -> CommitInfo:
         return CommitInfo(sha, "eval-tree", [])

@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -295,6 +295,26 @@ class GitHubClient:
             actor_login=str(actor.get("login", "")),
             is_from_fork=head_repo_id is not None and head_repo_id != repo_id,
         )
+
+    def list_recent_failed_runs(
+        self, installation_id: int, full_name: str, since: datetime
+    ) -> list[int]:
+        """IDs of completed runs since ``since`` that failed or timed out (item 5: polling for
+        failures whose webhook was missed). At most one page of 50, newest first."""
+        stamp = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        body = self._get_json(
+            f"/repos/{_check_repo(full_name)}/actions/runs"
+            f"?status=completed&created=%3E%3D{stamp}&per_page=50",
+            self._repo_token(installation_id, full_name, READ),
+        )
+        runs = body.get("workflow_runs") or []
+        return [
+            int(r["id"])
+            for r in runs
+            if isinstance(r, dict)
+            and isinstance(r.get("id"), int)
+            and r.get("conclusion") in ("failure", "timed_out")
+        ]
 
     def list_failed_jobs(self, installation_id: int, full_name: str, run_id: int) -> list[Job]:
         token = self._repo_token(installation_id, full_name, READ)

@@ -44,6 +44,7 @@ function key(overrides: Partial<Schemas["LLMKey"]>): Schemas["LLMKey"] {
     can_manage: true,
     provider: "openai",
     model: "",
+    strong_model: "",
     ...overrides,
   };
 }
@@ -177,6 +178,17 @@ describe("OpenAIKeyCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save key" }));
     expect(save.mutate).toHaveBeenCalledWith(
       { scope: "personal", api_key: nvKey, provider: "nvidia", model: "nvidia/nemotron-3-ultra-550b-a55b" },
+      expect.anything(),
+    );
+  });
+
+  it("sends an optional stronger model for diagnosis and patches", () => {
+    render(<OpenAIKeyCard user={user("owner")} />);
+    fireEvent.change(screen.getByLabelText("Model for diagnosis and patches"), { target: { value: "gpt-5.5" } });
+    fireEvent.change(screen.getByPlaceholderText("sk-…"), { target: { value: KEY } });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(save.mutate).toHaveBeenCalledWith(
+      { scope: "personal", api_key: KEY, provider: "openai", strong_model: "gpt-5.5" },
       expect.anything(),
     );
   });

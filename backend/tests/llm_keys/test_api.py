@@ -209,6 +209,7 @@ def test_listing_shows_my_key_and_my_organizations_keys_only(checks: Any) -> Non
             "organization",
             "provider",
             "model",
+            "strong_model",
             "display",
             "created_by",
             "created_at",

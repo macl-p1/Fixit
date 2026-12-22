@@ -194,3 +194,82 @@ def test_platform_runs_still_use_openai(built: dict[str, Any]) -> None:
     assert built.get("base_url") is None
     assert built["model"] == "gpt-5.4-mini"
     assert built.get("rate_limit_wait_budget", 0) == 0  # OpenAI: unchanged
+
+
+# -- per-step models (2026-12-22) -------------------------------------------------------------
+
+
+@pytest.fixture
+def clients(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    made: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self, **kwargs: Any) -> None:
+            made.append(kwargs)
+
+    monkeypatch.setattr("apps.agent_service.llm.openai_client.OpenAIClient", Client)
+    monkeypatch.setattr("apps.agent_service.llm.chat_client.ChatCompletionsClient", Client)
+    monkeypatch.setattr("apps.github_integration.factory.get_github_client", lambda: object())
+    return made
+
+
+@override_settings(
+    OPENAI_API_KEY="sk-platform-" + "P" * 40,
+    BUILDFIX_LLM_MODEL="gpt-5.4-mini",
+    BUILDFIX_LLM_STRONG_MODEL="gpt-5.5",
+)
+def test_platform_runs_get_a_strong_client_for_reasoning(clients: list[dict[str, Any]]) -> None:
+    from apps.agent_service.runner import default_deps
+
+    deps = default_deps(None)
+    assert [c["model"] for c in clients] == ["gpt-5.4-mini", "gpt-5.5"]
+    assert deps.strong_llm is not None
+
+
+@override_settings(OPENAI_API_KEY="sk-platform-" + "P" * 40, BUILDFIX_LLM_STRONG_MODEL="")
+def test_no_strong_model_means_one_client(clients: list[dict[str, Any]]) -> None:
+    from apps.agent_service.runner import default_deps
+
+    deps = default_deps(None)
+    assert len(clients) == 1 and deps.strong_llm is None
+
+
+def test_a_key_can_name_its_strong_model(
+    checks: list[tuple[str, str, str]], clients: list[dict[str, Any]]
+) -> None:
+    from apps.agent_service.runner import default_deps
+
+    owner = OrganizationFactory().owner
+    response = _api(owner).post(
+        URL,
+        {
+            "scope": "personal",
+            "provider": "openrouter",
+            "model": "z-ai/glm-5.3:free",
+            "strong_model": "z-ai/glm-5.3",
+            "api_key": OR_KEY,
+        },
+        format="json",
+    )
+    assert response.status_code == 201, response.content
+    assert response.json()["strong_model"] == "z-ai/glm-5.3"
+    inv: Investigation = InvestigationFactory(repository=RepositoryFactory(), status=S.PENDING)
+    inv.started_by = owner
+    inv.save(update_fields=["started_by"])
+    default_deps(services.resolve_for(inv))
+    assert [c["model"] for c in clients] == ["z-ai/glm-5.3:free", "z-ai/glm-5.3"]
+
+
+def test_a_bad_strong_model_is_refused(checks: list[tuple[str, str, str]]) -> None:
+    owner = OrganizationFactory().owner
+    response = _api(owner).post(
+        URL,
+        {
+            "scope": "personal",
+            "provider": "openrouter",
+            "strong_model": "bad model",
+            "api_key": OR_KEY,
+        },
+        format="json",
+    )
+    assert response.status_code == 400 and not LLMKey.objects.exists()

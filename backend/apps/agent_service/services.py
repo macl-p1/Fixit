@@ -10,6 +10,7 @@ from django.db import IntegrityError, transaction
 from apps.github_integration.allowlist import installation_allowed
 from apps.github_integration.client import (
     BOT_BRANCH_PREFIX,
+    GitHubError,
     InstallationInfo,
     RepositoryInfo,
     WorkflowRun,
@@ -238,3 +239,47 @@ def schedule_auto_retry(investigation_id: int, reason: str) -> bool:
         return False
     logger.info("investigation %s: automatic retry %s of %s in %ss", pk, number, limit, delay)
     return True
+
+
+def poll_missed_failures(github: Any) -> int:
+    """Start investigations for recent failed runs that have none (item 5: webhooks can be lost,
+    e.g. a dropped relay). Each run takes the normal start path, so forks, bot runs, BuildFix's
+    branches and the intake gate apply. Returns how many investigations were started."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    paused, _ = intake_paused()
+    if paused:
+        return 0
+    since = timezone.now() - timedelta(minutes=int(settings.BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES))
+    started = 0
+    repos = Repository.objects.filter(
+        is_active=True, installation__suspended_at__isnull=True
+    ).select_related("installation")
+    for repo in repos:
+        if not installation_allowed(repo.installation):
+            continue
+        try:
+            run_ids = github.list_recent_failed_runs(
+                repo.installation.installation_id, repo.full_name, since
+            )
+        except GitHubError as exc:
+            logger.warning("polling %s for missed failures: %s", repo.full_name, exc)
+            continue
+        known = set(
+            Investigation.objects.filter(repository=repo, workflow_run_id__in=run_ids).values_list(
+                "workflow_run_id", flat=True
+            )
+        )
+        for run_id in run_ids:
+            if run_id in known:
+                continue
+            try:
+                start_for_repository(repo, run_id=run_id, github=github)
+            except (InvestigationRejected, GitHubError) as exc:
+                logger.info("missed run %s on %s not started: %s", run_id, repo.full_name, exc)
+                continue
+            logger.info("started missed run %s on %s", run_id, repo.full_name)
+            started += 1
+    return started

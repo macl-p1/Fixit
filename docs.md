@@ -1023,3 +1023,14 @@ Settings' key card adds **NVIDIA** next to OpenAI and OpenRouter, defaulting to 
 - Frontend: an NVIDIA radio, the model field for OpenRouter and NVIDIA, a per-provider table of names, prefixes and default models; "an" in messages.
 
 No new dependency. Tests: 9 chat-client, 7 NVIDIA key/run, 2 frontend. Backend 1579 passed on PostgreSQL 16, 1575 on SQLite; frontend 68 passed. Not yet tried against the live NVIDIA API (needs the owner's key).
+
+## Model-quality changes (2026-12-22)
+
+Five changes after the field test, all test-first:
+1. **Snippet edits.** `PatchProposal.edits` (path, find, replace); `agent_service/edits.py` builds the diff with `difflib`, so line numbers and hunk syntax can't be wrong. Unusable edits ("not found", "appears N times", outside the repository, …) come back as feedback. The prompt asks for edits; a raw diff still works.
+2. **Per-step models.** `AgentDeps.strong_llm` / `reasoning_llm`: root cause and patch use `BUILDFIX_LLM_STRONG_MODEL` (BuildFix's key) or a key's `strong_model` (migration `llm_keys.0004`, API field, Settings field "Model for diagnosis and patches").
+3. **Reproduce first.** New `reproduce_failure` step after repository context runs the baseline in the sandbox before diagnosis. A passing or uninstallable check ends early; otherwise the redacted output goes to root cause and patch (`<sandbox_run>`), and validation reuses the baseline. The model still runs nothing itself (invariants 1 and 3).
+4. **Test-only patches refused.** A patch that changes only test files and edits a failing test is refused with feedback, unless `BUILDFIX_ALLOW_TEST_ONLY_FIXES` is on.
+5. **Missed webhooks.** `agent.poll_missed_failures` (every 5 minutes, `BUILDFIX_POLL_MISSED_RUNS`, `BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES`) starts failed runs with no investigation through the normal start path. New client method `list_recent_failed_runs`.
+
+New settings: `BUILDFIX_LLM_STRONG_MODEL`, `BUILDFIX_ALLOW_TEST_ONLY_FIXES`, `BUILDFIX_POLL_MISSED_RUNS`, `BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES`. No new dependency. Backend 1612 passed on PostgreSQL 16, 1608 on SQLite (the 2 other failures belong to separate in-progress skip-policy work); frontend 69 passed.

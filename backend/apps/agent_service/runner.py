@@ -61,21 +61,34 @@ def default_deps(key: "ResolvedKey | None" = None) -> AgentDeps:
     client_cls = (
         chat_client.ChatCompletionsClient if provider == "nvidia" else openai_client.OpenAIClient
     )
-    llm = client_cls(
-        api_key=api_key,
-        model=(key.model if key is not None and key.model else settings.BUILDFIX_LLM_MODEL),
-        base_url=base_url,
-        provider_name={"openrouter": "OpenRouter", "nvidia": "NVIDIA"}.get(provider),
-        max_output_tokens=settings.BUILDFIX_LLM_MAX_OUTPUT_TOKENS,
-        rate_limit_wait_budget=settings.LLM_RATE_LIMIT_WAIT_SECONDS if base_url else 0,
-        key_label=key.label if user_key and key is not None else None,
-        on_key_error=(
-            partial(record_failure, key.row_id)
-            if key is not None and key.row_id is not None
-            else None
-        ),
+    base_model = key.model if key is not None and key.model else settings.BUILDFIX_LLM_MODEL
+    if key is not None and key.row_id is not None:
+        strong_model = key.strong_model
+    else:
+        strong_model = settings.BUILDFIX_LLM_STRONG_MODEL if provider == "openai" else ""
+
+    def build(model: str) -> Any:
+        return client_cls(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            provider_name={"openrouter": "OpenRouter", "nvidia": "NVIDIA"}.get(provider),
+            max_output_tokens=settings.BUILDFIX_LLM_MAX_OUTPUT_TOKENS,
+            rate_limit_wait_budget=settings.LLM_RATE_LIMIT_WAIT_SECONDS if base_url else 0,
+            key_label=key.label if user_key and key is not None else None,
+            on_key_error=(
+                partial(record_failure, key.row_id)
+                if key is not None and key.row_id is not None
+                else None
+            ),
+        )
+
+    llm = build(base_model)
+    # Per-step models: a stronger model for root cause and patch, when one is named.
+    strong = build(strong_model) if strong_model and strong_model != base_model else None
+    return AgentDeps(
+        llm=llm, github=get_github_client(), sandbox=RunnerSandbox(), strong_llm=strong
     )
-    return AgentDeps(llm=llm, github=get_github_client(), sandbox=RunnerSandbox())
 
 
 def _postgres_conninfo() -> str:

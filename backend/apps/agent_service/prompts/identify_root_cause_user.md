@@ -8,4 +8,6 @@ Failing tests reported by CI:
 
 {{log}}
 
+{{reproduction}}
+
 {{files}}

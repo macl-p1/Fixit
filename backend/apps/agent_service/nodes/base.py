@@ -29,6 +29,9 @@ class GitHubAPI(Protocol):
         self, installation_id: int, full_name: str, run_id: int
     ) -> WorkflowRun: ...
     def list_failed_jobs(self, installation_id: int, full_name: str, run_id: int) -> list[Job]: ...
+    def list_recent_failed_runs(
+        self, installation_id: int, full_name: str, since: Any
+    ) -> list[int]: ...
     def download_job_log(self, installation_id: int, full_name: str, job_id: int) -> str: ...
     def download_tarball(self, installation_id: int, full_name: str, sha: str) -> bytes: ...
     # Phase 4: opening the pull request
@@ -85,6 +88,12 @@ class AgentDeps:
     # None = no sandbox (Phase 2 behaviour: stop when the patch applies). Production always
     # uses RunnerSandbox; tests and `make eval --sandbox` use InlineSandbox.
     sandbox: Any = None
+    # Optional stronger model for root cause and patch (per-step models, 2026-12-22).
+    strong_llm: LLMClient | None = None
+
+    @property
+    def reasoning_llm(self) -> LLMClient:
+        return self.strong_llm or self.llm
 
 
 @dataclass

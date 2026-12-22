@@ -32,7 +32,8 @@ export function looksLikeModelId(value: string): boolean {
 
 export function providerLabel(key: Schemas["LLMKey"]): string {
   const p = PROVIDERS[key.provider] ?? PROVIDERS.openai;
-  return p.defaultModel ? `${p.name} · ${key.model || p.defaultModel}` : p.name;
+  const base = p.defaultModel ? `${p.name} · ${key.model || p.defaultModel}` : p.name;
+  return key.strong_model ? `${base} (+ ${key.strong_model} for fixes)` : base;
 }
 
 /** Which key paid for an investigation's current run, as plain text ("" = not run yet). */

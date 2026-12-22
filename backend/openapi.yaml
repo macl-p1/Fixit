@@ -1099,6 +1099,9 @@ components:
         model:
           type: string
           readOnly: true
+        strong_model:
+          type: string
+          readOnly: true
         display:
           type: string
           readOnly: true
@@ -1136,6 +1139,7 @@ components:
       - organization
       - provider
       - scope
+      - strong_model
       - updated_at
     LLMKeyList:
       type: object
@@ -1667,6 +1671,10 @@ components:
         model:
           type: string
           description: 'OpenRouter only: the model ID, e.g. z-ai/glm-5.3:free (default).'
+          maxLength: 200
+        strong_model:
+          type: string
+          description: Optional stronger model for root cause and patch.
           maxLength: 200
       required:
       - api_key

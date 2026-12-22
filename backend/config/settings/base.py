@@ -198,6 +198,13 @@ BUILDFIX_ALLOW_WORKFLOW_CHANGES = env.bool("BUILDFIX_ALLOW_WORKFLOW_CHANGES", de
 BUILDFIX_AUTO_RETRIES = env.int("BUILDFIX_AUTO_RETRIES", default=3)
 # Output budget per model call; reasoning tokens count against it (field test 2026-12-22).
 BUILDFIX_LLM_MAX_OUTPUT_TOKENS = env.int("BUILDFIX_LLM_MAX_OUTPUT_TOKENS", default=32_000)
+# Optional stronger OpenAI model for root cause and patch ("" = BUILDFIX_LLM_MODEL everywhere).
+BUILDFIX_LLM_STRONG_MODEL = env("BUILDFIX_LLM_STRONG_MODEL", default="")
+# Allow a patch that only edits the failing test (off: such patches are refused, field test S15).
+BUILDFIX_ALLOW_TEST_ONLY_FIXES = env.bool("BUILDFIX_ALLOW_TEST_ONLY_FIXES", default=False)
+# Every 5 minutes, look for failed runs whose webhook never arrived (item 5).
+BUILDFIX_POLL_MISSED_RUNS = env.bool("BUILDFIX_POLL_MISSED_RUNS", default=True)
+BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES = env.int("BUILDFIX_MISSED_RUN_LOOKBACK_MINUTES", default=60)
 # OpenRouter (user-supplied keys only): its OpenAI-compatible Responses API and the model a key
 # uses when none is chosen.
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"

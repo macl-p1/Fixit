@@ -97,6 +97,21 @@ def normalize_model(model: str, provider: str) -> str:
     return value
 
 
+_OPENAI_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
+
+
+def normalize_strong_model(model: str, provider: str) -> str:
+    """Optional: "" keeps one model for every step. OpenAI names look like ``gpt-5.5``;
+    OpenRouter and NVIDIA ones like ``author/model[:variant]``."""
+    value = (model or "").strip()
+    if not value:
+        return ""
+    pattern = _OPENAI_MODEL if provider == Provider.OPENAI else _MODEL_ID
+    if len(value) > 200 or not pattern.fullmatch(value):
+        raise InvalidKey(f"That doesn't look like an {provider_name(provider)} model ID.")
+    return value
+
+
 def provider_name(provider: str) -> str:
     return _PROVIDER_NAMES.get(Provider(provider), "OpenAI") if provider else "OpenAI"
 
@@ -189,6 +204,7 @@ def store_key(
     api_key: str,
     provider: str = Provider.OPENAI,
     model: str = "",
+    strong_model: str = "",
 ) -> LLMKey:
     """Encrypt and store (or replace) a key that has already been normalized and checked."""
     lookup: dict[str, Any]
@@ -207,6 +223,7 @@ def store_key(
         row.last4 = api_key[-4:]
         row.provider = provider
         row.model = model
+        row.strong_model = strong_model
         row.created_by = actor
         row.last_checked_at = timezone.now()
         row.last_error = ""
@@ -222,10 +239,12 @@ def save_key(
     api_key: str,
     provider: str = Provider.OPENAI,
     model: str = "",
+    strong_model: str = "",
 ) -> LLMKey:
     """Check with the provider, then store. Nothing is stored if the check fails."""
     value = normalize(api_key, provider)
     chosen = normalize_model(model, provider)
+    strong = normalize_strong_model(strong_model, provider)
     check_key(provider, value, chosen)
     return store_key(
         actor=actor,
@@ -234,6 +253,7 @@ def save_key(
         api_key=value,
         provider=provider,
         model=chosen,
+        strong_model=strong,
     )
 
 
@@ -268,6 +288,7 @@ class ResolvedKey:
     label: str = "BuildFix's OpenAI key"
     provider: str = Provider.OPENAI
     model: str = ""  # "" = BUILDFIX_LLM_MODEL
+    strong_model: str = ""  # "" = no separate model for root cause and patch
 
 
 def resolve_for(investigation: Investigation) -> ResolvedKey:
@@ -303,5 +324,6 @@ def resolve_for(investigation: Investigation) -> ResolvedKey:
             label=label,
             provider=row.provider,
             model=row.model,
+            strong_model=row.strong_model,
         )
     return ResolvedKey(source=LLMKeySource.PLATFORM, api_key=settings.OPENAI_API_KEY)

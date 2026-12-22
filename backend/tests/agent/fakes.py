@@ -58,6 +58,10 @@ class FakeGitHub:
     pull_bodies: dict[str, dict[str, str]] = field(default_factory=dict)
     write_error: GitHubError | None = None
     workflow_writes: set[str] = field(default_factory=set)
+    # Item 5: polling for missed failures
+    recent_failed_runs: list[int] = field(default_factory=list)
+    failed_runs_since: list[Any] = field(default_factory=list)
+    list_error: GitHubError | None = None
 
     def get_repo_installation(self, full_name: str) -> InstallationInfo:
         self.calls["get_repo_installation"] += 1
@@ -70,6 +74,14 @@ class FakeGitHub:
     def get_workflow_run(self, installation_id: int, full_name: str, run_id: int) -> WorkflowRun:
         self.calls["get_workflow_run"] += 1
         return self.run
+
+    def list_recent_failed_runs(
+        self, installation_id: int, full_name: str, since: Any
+    ) -> list[int]:
+        self.failed_runs_since.append(since)
+        if self.list_error is not None:
+            raise self.list_error
+        return list(self.recent_failed_runs)
 
     def list_failed_jobs(self, installation_id: int, full_name: str, run_id: int) -> list[Job]:
         self.calls["list_failed_jobs"] += 1

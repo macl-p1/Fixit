@@ -7,12 +7,14 @@ from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.models import ProposedFix, ValidationStatus
 from apps.investigations.status import max_patch_attempts
 
+from ..edits import EditError, edits_to_patch
 from ..llm.base import LLMOutputLimit
-from ..patching import PatchCheck, check_patch, normalize_patch, trim_eof_context
+from ..patching import PatchCheck, check_patch, is_test_path, normalize_patch, trim_eof_context
 from ..prompts import render, untrusted
 from ..redact import redact, redact_code
 from ..schemas import PatchProposal
 from .base import MAX_CONTEXT_CHARS, NodeContext, as_json, file_block, read_excerpt, system_prompt
+from .root_cause import _reproduction
 
 READY_REASON = "Patch ready; awaiting sandbox validation (Phase 3)."
 
@@ -50,26 +52,37 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         "generate_patch_user",
         root_cause=as_json(root),
         feedback=untrusted("previous_attempts", feedback) if feedback else "",
+        reproduction=_reproduction(state),
         files="\n\n".join(dict.fromkeys(blocks)) or "(no files)",
     )
     try:
-        result = ctx.deps.llm.structured(
+        result = ctx.deps.reasoning_llm.structured(
             system=system_prompt("generate_patch"), user=user, schema=PatchProposal, effort="high"
         )
     except LLMOutputLimit as exc:
         # High effort spent the output budget on reasoning: try once more, thinking less.
         if exc.usage is not None:
             ctx.usage = ctx.usage.add(exc.usage)
-        result = ctx.deps.llm.structured(
+        result = ctx.deps.reasoning_llm.structured(
             system=system_prompt("generate_patch"), user=user, schema=PatchProposal, effort="medium"
         )
     ctx.track(result)
     proposal = result.value
-    patch_text = normalize_patch(proposal.patch) if proposal.patch.strip() else proposal.patch
-    if patch_text.strip():
-        patch_text = trim_eof_context(workspace, patch_text)
+    edit_error = ""
+    if proposal.edits:
+        # BuildFix builds the diff from find/replace edits (field test 2026-12-22).
+        try:
+            patch_text = edits_to_patch(workspace, proposal.edits)
+        except EditError as exc:
+            patch_text, edit_error = "", str(exc)
+    else:
+        patch_text = normalize_patch(proposal.patch) if proposal.patch.strip() else proposal.patch
+        if patch_text.strip():
+            patch_text = trim_eof_context(workspace, patch_text)
 
-    if redact_code(patch_text) != patch_text:  # a patch is code: quoted secrets only
+    if edit_error:
+        check = PatchCheck(False, f"patch does not apply: {edit_error}")
+    elif redact_code(patch_text) != patch_text:  # a patch is code: quoted secrets only
         check = PatchCheck(False, "patch contains what looks like a credential")
     else:
         check = check_patch(
@@ -80,6 +93,10 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             allow_ci=any(p.startswith(".github/") for p in affected),
             allow_workflows=settings.BUILDFIX_ALLOW_WORKFLOW_CHANGES,
         )
+    if check.ok and not settings.BUILDFIX_ALLOW_TEST_ONLY_FIXES:
+        refusal = _test_only_refusal(check.files, root)
+        if refusal:
+            check = PatchCheck(False, refusal, files=check.files)
     if check.ok:
         status = ValidationStatus.PENDING
     elif check.reason.startswith("patch does not apply"):
@@ -162,6 +179,20 @@ def _environment_refusal(reason: str) -> bool:
     return any(
         marker in reason
         for marker in ("workflow files are not allowed", "conftest.py", "CI configuration")
+    )
+
+
+def _test_only_refusal(files: list[str], root: dict[str, Any]) -> str:
+    """Item 4 (2026-12-22): a patch whose every file is a test, and which edits a failing test
+    itself, makes CI green by agreeing with the code; refused unless
+    BUILDFIX_ALLOW_TEST_ONLY_FIXES is on."""
+    targets = {str(t).split("::", 1)[0] for t in root.get("target_tests", [])}
+    if not files or not all(is_test_path(f) for f in files) or not (set(files) & targets):
+        return ""
+    return (
+        "the patch only changes the failing test, so it makes CI pass by agreeing with the code. "
+        "Fix the code under test instead. If you're sure the test itself is outdated, say why in "
+        "the explanation and change the code that the test describes, not just the assertion"
     )
 
 

@@ -594,6 +594,7 @@ export interface components {
             readonly organization: components["schemas"]["OrganizationRef"] | null;
             readonly provider: components["schemas"]["ProviderEnum"];
             readonly model: string;
+            readonly strong_model: string;
             readonly display: string;
             readonly created_by: string;
             /** Format: date-time */
@@ -838,6 +839,8 @@ export interface components {
             provider: components["schemas"]["ProviderEnum"];
             /** @description OpenRouter only: the model ID, e.g. z-ai/glm-5.3:free (default). */
             model?: string;
+            /** @description Optional stronger model for root cause and patch. */
+            strong_model?: string;
         };
         /**
          * @description * `organization` - Organization

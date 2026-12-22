@@ -32,6 +32,10 @@ app.conf.beat_schedule = {
         "task": "agent.reap_stuck_investigations",
         "schedule": 300.0,  # every 5 minutes
     },
+    "poll-missed-failures": {
+        "task": "agent.poll_missed_failures",
+        "schedule": 300.0,  # every 5 minutes (BUILDFIX_POLL_MISSED_RUNS turns it off)
+    },
     "release-expired-sandbox-leases": {
         "task": "agent.release_expired_sandbox_leases",
         "schedule": 60.0,

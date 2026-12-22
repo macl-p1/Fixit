@@ -30,7 +30,7 @@ from .nodes.finalize import finalize_investigation
 from .nodes.patch import generate_patch, retry_patch
 from .nodes.pull_request import create_pull_request
 from .nodes.root_cause import identify_root_cause
-from .nodes.validate import apply_patch, evaluate_validation, validate_patch
+from .nodes.validate import apply_patch, evaluate_validation, reproduce_failure, validate_patch
 from .redact import redact
 from .retry_policy import is_transient
 from .state import AgentState
@@ -144,6 +144,7 @@ def build_graph(
         ("fetch_failure_logs", fetch_failure_logs),
         ("analyze_logs", analyze_logs),
         ("retrieve_repository_context", retrieve_repository_context),
+        ("reproduce_failure", reproduce_failure),
         ("identify_root_cause", identify_root_cause),
         ("generate_patch", generate_patch),
         ("apply_patch", apply_patch),
@@ -161,6 +162,7 @@ def build_graph(
         "fetch_failure_logs",
         "analyze_logs",
         "retrieve_repository_context",
+        "reproduce_failure",
         "identify_root_cause",
         "generate_patch",
     ]

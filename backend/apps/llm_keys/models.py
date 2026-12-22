@@ -41,6 +41,8 @@ class LLMKey(models.Model):
     # OpenRouter and NVIDIA: the model ID runs use (e.g. "z-ai/glm-5.3:free"). OpenAI keys use
     # BUILDFIX_LLM_MODEL.
     model = models.CharField(max_length=200, blank=True)
+    # Optional stronger model for root cause and patch ("" = ``model`` for every step).
+    strong_model = models.CharField(max_length=200, blank=True)
     ciphertext = models.BinaryField()
     last4 = models.CharField(max_length=4)
     created_by = models.ForeignKey(

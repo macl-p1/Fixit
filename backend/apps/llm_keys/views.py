@@ -49,6 +49,7 @@ class LLMKeySerializer(serializers.ModelSerializer[LLMKey]):
             "organization",
             "provider",
             "model",
+            "strong_model",
             "display",
             "created_by",
             "created_at",
@@ -87,6 +88,12 @@ class SaveKeySerializer(serializers.Serializer[Any]):
         required=False,
         allow_blank=True,
         help_text="OpenRouter only: the model ID, e.g. z-ai/glm-5.3:free (default).",
+    )
+    strong_model = serializers.CharField(
+        max_length=200,
+        required=False,
+        allow_blank=True,
+        help_text="Optional stronger model for root cause and patch.",
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -193,6 +200,7 @@ class LLMKeyListView(_KeyView):
                 api_key=data["api_key"],
                 provider=data["provider"],
                 model=data.get("model", ""),
+                strong_model=data.get("strong_model", ""),
             )
         except services.InvalidKey as exc:
             return Response({"detail": str(exc), "code": "invalid_key"}, status=400)

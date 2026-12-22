@@ -116,3 +116,15 @@ def reap_stuck_investigations() -> int:
         except StaleStatus:
             continue  # it moved on while we looked
     return reaped
+
+
+@shared_task(name="agent.poll_missed_failures")
+def poll_missed_failures_task() -> int:
+    """Item 5: pick up failed runs whose webhook never arrived (every 5 minutes)."""
+    if not settings.BUILDFIX_POLL_MISSED_RUNS:
+        return 0
+    from apps.github_integration.factory import get_github_client
+
+    from .services import poll_missed_failures
+
+    return poll_missed_failures(get_github_client())
