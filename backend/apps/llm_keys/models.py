@@ -13,6 +13,7 @@ class KeyScope(models.TextChoices):
 class Provider(models.TextChoices):
     OPENAI = "openai", "OpenAI"
     OPENROUTER = "openrouter", "OpenRouter"
+    NVIDIA = "nvidia", "NVIDIA"
 
 
 class LLMKey(models.Model):
@@ -37,7 +38,7 @@ class LLMKey(models.Model):
         related_name="llm_keys",
     )
     provider = models.CharField(max_length=16, choices=Provider.choices, default=Provider.OPENAI)
-    # OpenRouter only: the model ID runs use (e.g. "z-ai/glm-5.3:free"). OpenAI keys use
+    # OpenRouter and NVIDIA: the model ID runs use (e.g. "z-ai/glm-5.3:free"). OpenAI keys use
     # BUILDFIX_LLM_MODEL.
     model = models.CharField(max_length=200, blank=True)
     ciphertext = models.BinaryField()
@@ -88,5 +89,7 @@ class LLMKey(models.Model):
 
     @property
     def display(self) -> str:
-        prefix = "sk-or-…" if self.provider == Provider.OPENROUTER else "sk-…"
+        prefix = {Provider.OPENROUTER: "sk-or-…", Provider.NVIDIA: "nvapi-…"}.get(
+            Provider(self.provider), "sk-…"
+        )
         return f"{prefix}{self.last4}"

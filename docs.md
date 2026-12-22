@@ -1013,3 +1013,13 @@ The owner's decision after S7 run 9 on GLM 5.3:
 - **Every earlier attempt's errors go to the next attempt.** State `feedback_history` collects each attempt's refusal reason, apply error, or validation problem plus sandbox output. `nodes/patch.previous_attempts` renders them oldest first in one `<previous_attempts>` block (each entry ≤ 8,000 characters, ≤ 24,000 in total, oldest dropped first).
 
 Tests: all 3 attempts used and no 4th; attempt 3 sees attempt 1's refusal and attempt 2's sandbox log, in order. The early-stop tests were removed. Backend 1564 passed on PostgreSQL 16, 1560 on SQLite.
+
+## Feature: NVIDIA keys (Nemotron 3 Ultra) (2026-12-22)
+
+Settings' key card adds **NVIDIA** next to OpenAI and OpenRouter, defaulting to `nvidia/nemotron-3-ultra-550b-a55b` on `https://integrate.api.nvidia.com/v1`.
+- NVIDIA's hosted API documents Chat Completions only (no Responses API), so `agent_service/llm/chat_client.py` adds `ChatCompletionsClient`. It extends `OpenAIClient` (keys, provider-named errors, rejected-key reporting, 429 patience) and runs tools in a loop. It asks for the JSON answer with `response_format` when no tools are on offer, or through the system prompt with tools. It accepts code fences, makes one repair request for an unparsable answer, and maps `finish_reason` `length` to `LLMOutputLimit` and refusals or `content_filter` to `LLMRefusal`.
+- `Provider.NVIDIA`, key shape `nvapi-…` (and a hint if pasted under another provider), `nvidia_check` (one 1-token request), `NVIDIA_BASE_URL`, `NVIDIA_DEFAULT_MODEL`, migration `llm_keys.0003`. `redact` masks `nvapi-` keys.
+- The rate-limit budget is now `LLM_RATE_LIMIT_WAIT_SECONDS` for OpenRouter and NVIDIA (the old name is still read).
+- Frontend: an NVIDIA radio, the model field for OpenRouter and NVIDIA, a per-provider table of names, prefixes and default models; "an" in messages.
+
+No new dependency. Tests: 9 chat-client, 7 NVIDIA key/run, 2 frontend. Backend 1579 passed on PostgreSQL 16, 1575 on SQLite; frontend 68 passed. Not yet tried against the live NVIDIA API (needs the owner's key).

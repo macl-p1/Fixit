@@ -32,7 +32,12 @@ _OPENROUTER_PREFIX = "sk-or-"
 _MODEL_ID = re.compile(
     r"[a-z0-9][a-z0-9._-]{0,60}/[A-Za-z0-9][A-Za-z0-9._-]{0,100}(?::[a-z0-9-]{1,30})?"
 )
-_PROVIDER_NAMES = {Provider.OPENAI: "OpenAI", Provider.OPENROUTER: "OpenRouter"}
+_NVIDIA_KEY = re.compile(r"nvapi-[A-Za-z0-9_-]{20,200}")
+_PROVIDER_NAMES = {
+    Provider.OPENAI: "OpenAI",
+    Provider.OPENROUTER: "OpenRouter",
+    Provider.NVIDIA: "NVIDIA",
+}
 
 
 class InvalidKey(ValueError):
@@ -53,6 +58,14 @@ class KeyUnusable(Exception):
 
 def normalize(api_key: str, provider: str = Provider.OPENAI) -> str:
     value = (api_key or "").strip()
+    if provider == Provider.NVIDIA:
+        if not _NVIDIA_KEY.fullmatch(value):
+            raise InvalidKey(
+                "That doesn't look like an NVIDIA API key (it should start with nvapi-)."
+            )
+        return value
+    if _NVIDIA_KEY.fullmatch(value):
+        raise InvalidKey("That's an NVIDIA key: choose NVIDIA as the provider.")
     if provider == Provider.OPENROUTER:
         if not (_KEY_SHAPE.fullmatch(value) and value.startswith(_OPENROUTER_PREFIX)):
             raise InvalidKey(
@@ -69,11 +82,18 @@ def normalize(api_key: str, provider: str = Provider.OPENAI) -> str:
 def normalize_model(model: str, provider: str) -> str:
     """The model a key's runs use: OpenAI keys use BUILDFIX_LLM_MODEL (stored as ""); an
     OpenRouter key needs an "author/model[:variant]" ID, defaulting to OPENROUTER_DEFAULT_MODEL."""
-    if provider != Provider.OPENROUTER:
+    defaults = {
+        Provider.OPENROUTER: str(settings.OPENROUTER_DEFAULT_MODEL),
+        Provider.NVIDIA: str(settings.NVIDIA_DEFAULT_MODEL),
+    }
+    if provider not in defaults:
         return ""
-    value = (model or "").strip() or str(settings.OPENROUTER_DEFAULT_MODEL)
+    value = (model or "").strip() or defaults[Provider(provider)]
     if len(value) > 200 or not _MODEL_ID.fullmatch(value):
-        raise InvalidKey("That doesn't look like an OpenRouter model ID (like z-ai/glm-5.3:free).")
+        raise InvalidKey(
+            f"That doesn't look like an {provider_name(provider)} model ID "
+            f"(like {defaults[Provider(provider)]})."
+        )
     return value
 
 
@@ -126,8 +146,36 @@ def openrouter_check(api_key: str, model: str) -> None:
         raise KeyCheckFailed(f"OpenRouter returned {exc.status_code} for this key.") from None
 
 
+def nvidia_check(api_key: str, model: str) -> None:
+    """One 1-token request: does NVIDIA accept this key for this model? (The hosted API has no
+    free key-info call; this costs one request against the key's rate limit.)"""
+    import openai
+
+    client = openai.OpenAI(
+        api_key=api_key, base_url=settings.NVIDIA_BASE_URL, max_retries=1, timeout=30.0
+    )
+    try:
+        client.chat.completions.create(
+            model=model, messages=[{"role": "user", "content": "ok"}], max_tokens=1
+        )
+    except openai.AuthenticationError:
+        raise KeyCheckFailed("NVIDIA rejected this key (401).") from None
+    except openai.PermissionDeniedError:
+        raise KeyCheckFailed(f"This key isn't allowed to use {model} (403).") from None
+    except openai.NotFoundError:
+        raise KeyCheckFailed(f"NVIDIA has no model {model} for this key.") from None
+    except openai.RateLimitError:
+        raise KeyCheckFailed("NVIDIA says this key is rate-limited (429).") from None
+    except openai.APIConnectionError:
+        raise KeyUnverified("Couldn't reach NVIDIA to check the key. Try again.") from None
+    except openai.APIStatusError as exc:
+        raise KeyCheckFailed(f"NVIDIA returned {exc.status_code} for this key.") from None
+
+
 def check_key(provider: str, api_key: str, model: str) -> None:
-    if provider == Provider.OPENROUTER:
+    if provider == Provider.NVIDIA:
+        nvidia_check(api_key, model)
+    elif provider == Provider.OPENROUTER:
         openrouter_check(api_key, model)
     else:
         openai_check(api_key, settings.BUILDFIX_LLM_MODEL)

@@ -165,7 +165,7 @@ def built(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return record
 
 
-@override_settings(OPENROUTER_RATE_LIMIT_WAIT_SECONDS=300)
+@override_settings(LLM_RATE_LIMIT_WAIT_SECONDS=300)
 def test_a_run_paid_by_an_openrouter_key_uses_openrouter(built: dict[str, Any]) -> None:
     inv: Investigation = InvestigationFactory(repository=RepositoryFactory(), status=S.PENDING)
     org = inv.repository.organization

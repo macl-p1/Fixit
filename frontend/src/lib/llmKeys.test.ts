@@ -63,5 +63,9 @@ describe("looksLikeKey", () => {
     expect(looksLikeKey(openrouter, "openai")).toBe(false);
     expect(looksLikeKey(openrouter, "openrouter")).toBe(true);
     expect(looksLikeKey(openai, "openrouter")).toBe(false);
+    const nvidia = "nvapi-" + "Ab3_".repeat(16);
+    expect(looksLikeKey(nvidia, "nvidia")).toBe(true);
+    expect(looksLikeKey(nvidia, "openai")).toBe(false);
+    expect(looksLikeKey(openai, "nvidia")).toBe(false);
   });
 });

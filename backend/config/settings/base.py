@@ -202,9 +202,16 @@ BUILDFIX_LLM_MAX_OUTPUT_TOKENS = env.int("BUILDFIX_LLM_MAX_OUTPUT_TOKENS", defau
 # uses when none is chosen.
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_DEFAULT_MODEL = env("OPENROUTER_DEFAULT_MODEL", default="z-ai/glm-5.3:free")
-# Seconds one run may spend waiting out OpenRouter 429s (free models throttle hard). Keep it
-# well under AGENT_TIMEOUT_SECONDS. 0 = never wait.
-OPENROUTER_RATE_LIMIT_WAIT_SECONDS = env.int("OPENROUTER_RATE_LIMIT_WAIT_SECONDS", default=300)
+# NVIDIA (user-supplied keys only): the hosted API speaks Chat Completions (ChatCompletionsClient).
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_DEFAULT_MODEL = env("NVIDIA_DEFAULT_MODEL", default="nvidia/nemotron-3-ultra-550b-a55b")
+# Seconds one run on a non-OpenAI provider (OpenRouter, NVIDIA) may spend waiting out 429s; free
+# tiers throttle hard. Keep it well under AGENT_TIMEOUT_SECONDS. 0 = never wait.
+# OPENROUTER_RATE_LIMIT_WAIT_SECONDS is the older name and still read.
+LLM_RATE_LIMIT_WAIT_SECONDS = env.int(
+    "LLM_RATE_LIMIT_WAIT_SECONDS",
+    default=env.int("OPENROUTER_RATE_LIMIT_WAIT_SECONDS", default=300),
+)
 BUILDFIX_AUTO_RETRY_DELAY_SECONDS = env.int("BUILDFIX_AUTO_RETRY_DELAY_SECONDS", default=30)
 
 # Agent runtime (PLAN Phase 2)

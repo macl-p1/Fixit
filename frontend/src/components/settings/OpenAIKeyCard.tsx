@@ -8,7 +8,7 @@ import { ErrorBanner, LoadingBlock } from "@/components/States";
 import type { Schemas } from "@/lib/api/client";
 import { day, dateTime } from "@/lib/format";
 import {
-  DEFAULT_OPENROUTER_MODEL,
+  PROVIDERS,
   looksLikeKey,
   looksLikeModelId,
   manageableOrganizations,
@@ -34,16 +34,22 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
   const [organization, setOrganization] = useState<number | undefined>(orgs[0]?.id);
   const [value, setValue] = useState("");
   const [provider, setProvider] = useState<Provider>("openai");
-  const [model, setModel] = useState(DEFAULT_OPENROUTER_MODEL);
+  const [model, setModel] = useState("");
   const [confirm, setConfirm] = useState<Schemas["LLMKey"] | null>(null);
 
   const keys = list.data?.keys ?? [];
+  const spec = PROVIDERS[provider];
+  const hasModel = spec.defaultModel !== "";
   const openrouter = provider === "openrouter";
   const valid = looksLikeKey(value, provider);
-  const modelOk = !openrouter || looksLikeModelId(model);
+  const modelOk = !hasModel || looksLikeModelId(model);
   const orgScope = scope === "organization";
   const canSubmit = valid && modelOk && !save.isPending && (!orgScope || organization !== undefined);
-  const providerName = openrouter ? "OpenRouter" : "OpenAI";
+  const providerName = spec.name;
+  const choose = (next: typeof provider) => {
+    setProvider(next);
+    setModel(PROVIDERS[next].defaultModel);
+  };
   const replacing = keys.find((k) =>
     orgScope ? k.scope === "organization" && k.organization?.id === organization : k.scope === "personal",
   );
@@ -55,8 +61,8 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
         <span className="bf-cap">Optional</span>
       </div>
       <p className="bf-cap" style={{ color: "var(--ink)", margin: "0 0 12px" }}>
-        BuildFix uses its own OpenAI key unless you add yours, from <b>OpenAI</b> or <b>OpenRouter</b> (any
-        model it offers, free ones included). An <b>organization</b> key pays for every
+        BuildFix uses its own OpenAI key unless you add yours, from <b>OpenAI</b>, <b>OpenRouter</b> (any model
+        it offers, free ones included) or <b>NVIDIA</b> (Nemotron 3 Ultra by default). An <b>organization</b> key pays for every
         investigation in that organization; an <b>individual</b> key pays for the investigations you retry
         yourself, and comes first. If a chosen key is rejected, the investigation stops and says so: BuildFix
         never switches to another key. Keys are stored encrypted and are never shown again.
@@ -128,7 +134,7 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
               api_key: value.trim(),
               ...(orgScope ? { organization } : {}),
               provider,
-              ...(openrouter ? { model: model.trim() } : {}),
+              ...(hasModel ? { model: model.trim() } : {}),
             },
             { onSuccess: () => setValue("") },
           );
@@ -174,21 +180,25 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
         <fieldset style={{ border: 0, padding: 0, margin: "0 0 12px", display: "flex", gap: 16, flexWrap: "wrap" }}>
           <legend className="bf-label" style={{ marginBottom: 6 }}>Provider</legend>
           <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <input type="radio" name="provider" value="openai" checked={!openrouter} onChange={() => setProvider("openai")} />
+            <input type="radio" name="provider" value="openai" checked={provider === "openai"} onChange={() => choose("openai")} />
             OpenAI
           </label>
           <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <input type="radio" name="provider" value="openrouter" checked={openrouter} onChange={() => setProvider("openrouter")} />
+            <input type="radio" name="provider" value="openrouter" checked={openrouter} onChange={() => choose("openrouter")} />
             OpenRouter
           </label>
+          <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <input type="radio" name="provider" value="nvidia" checked={provider === "nvidia"} onChange={() => choose("nvidia")} />
+            NVIDIA
+          </label>
         </fieldset>
-        {openrouter ? (
+        {hasModel ? (
           <>
             <label className="bf-field" style={{ maxWidth: 520, marginBottom: 12 }}>
               <span className="bf-label">Model</span>
               <input
                 className="bf-input"
-                aria-label="OpenRouter model"
+                aria-label={`${providerName} model`}
                 spellCheck={false}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
@@ -196,15 +206,16 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
               />
               <span className="bf-hint">
                 {modelOk
-                  ? "An OpenRouter model ID. Free models are rate-limited, and their providers may keep what you send."
-                  : "That doesn't look like an OpenRouter model ID (like z-ai/glm-5.3:free)."}
+                  ? `An ${providerName} model ID. Free tiers are rate-limited, and their providers may keep what you send.`
+                  : `That doesn't look like an ${providerName} model ID (like ${spec.defaultModel}).`}
               </span>
             </label>
             <div className="bf-banner bf-banner-warning" role="note" style={{ marginBottom: 12 }}>
               <Icon name="alert" size={18} />
               <div className="bf-cap" style={{ color: "var(--ink)" }}>
-                Runs paid by this key send your repository&apos;s code and CI logs to the model OpenRouter routes to.
-                Check your OpenRouter privacy settings, especially for free models.
+                Runs paid by this key send your repository&apos;s code and CI logs to {providerName}
+                {openrouter ? " and the model provider it routes to" : ""}. Check {providerName}&apos;s data and privacy
+                terms, especially for free tiers.
               </div>
             </div>
           </>
@@ -217,16 +228,16 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
             name="openai-api-key"
             autoComplete="off"
             spellCheck={false}
-            placeholder={openrouter ? "sk-or-…" : "sk-…"}
+            placeholder={`${spec.prefix}…`}
             value={value}
             onChange={(e) => setValue(e.target.value)}
             aria-invalid={value !== "" && !valid}
           />
           <span className="bf-hint">
             {value !== "" && !valid
-              ? openrouter
-                ? "That doesn't look like an OpenRouter API key (it starts with sk-or-)."
-                : "That doesn't look like an OpenAI API key (it starts with sk-, not sk-or-)."
+              ? provider === "openai"
+                ? "That doesn't look like an OpenAI API key (it starts with sk-, not sk-or-)."
+                : `That doesn't look like an ${providerName} API key (it starts with ${spec.prefix}).`
               : `BuildFix checks it with ${providerName} before saving (this costs no tokens).`}
           </span>
         </label>

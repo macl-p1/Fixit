@@ -721,9 +721,10 @@ export interface components {
         /**
          * @description * `openai` - OpenAI
          *     * `openrouter` - OpenRouter
+         *     * `nvidia` - NVIDIA
          * @enum {string}
          */
-        ProviderEnum: "openai" | "openrouter";
+        ProviderEnum: "openai" | "openrouter" | "nvidia";
         PullRequest: {
             readonly id: number;
             readonly investigation: number;

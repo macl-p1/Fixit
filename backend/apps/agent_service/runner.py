@@ -45,27 +45,29 @@ def default_deps(key: "ResolvedKey | None" = None) -> AgentDeps:
     from apps.github_integration.factory import get_github_client
     from apps.llm_keys.services import record_failure
 
-    from .llm import openai_client
+    from .llm import chat_client, openai_client
     from .sandbox_dispatch import RunnerSandbox
 
     api_key = key.api_key if key is not None else settings.OPENAI_API_KEY
     if not api_key:
         raise ImproperlyConfigured("Set OPENAI_API_KEY to run the agent")
     user_key = key is not None and key.row_id is not None
-    llm = openai_client.OpenAIClient(
+    provider = key.provider if key is not None else "openai"
+    base_url = {
+        "openrouter": settings.OPENROUTER_BASE_URL,
+        "nvidia": settings.NVIDIA_BASE_URL,
+    }.get(provider)
+    # NVIDIA's hosted API has no Responses API: its runs use the Chat Completions client.
+    client_cls = (
+        chat_client.ChatCompletionsClient if provider == "nvidia" else openai_client.OpenAIClient
+    )
+    llm = client_cls(
         api_key=api_key,
         model=(key.model if key is not None and key.model else settings.BUILDFIX_LLM_MODEL),
-        base_url=(
-            settings.OPENROUTER_BASE_URL
-            if key is not None and key.provider == "openrouter"
-            else None
-        ),
+        base_url=base_url,
+        provider_name={"openrouter": "OpenRouter", "nvidia": "NVIDIA"}.get(provider),
         max_output_tokens=settings.BUILDFIX_LLM_MAX_OUTPUT_TOKENS,
-        rate_limit_wait_budget=(
-            settings.OPENROUTER_RATE_LIMIT_WAIT_SECONDS
-            if key is not None and key.provider == "openrouter"
-            else 0
-        ),
+        rate_limit_wait_budget=settings.LLM_RATE_LIMIT_WAIT_SECONDS if base_url else 0,
         key_label=key.label if user_key and key is not None else None,
         on_key_error=(
             partial(record_failure, key.row_id)

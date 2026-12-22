@@ -80,6 +80,7 @@ class OpenAIClient:
         base_url: str | None = None,
         rate_limit_wait_budget: float = 0,
         sleep: Callable[[float], None] = time.sleep,
+        provider_name: str | None = None,
     ) -> None:
         """``key_label`` names a user-supplied key ("the organization's OpenAI key"): when
         OpenAI rejects it, the error says so plainly and ``on_key_error`` records it on the
@@ -90,7 +91,7 @@ class OpenAIClient:
         self.max_output_tokens = max_output_tokens
         # Another OpenAI-compatible Responses API (OpenRouter): no OpenAI-only extras.
         self.openai_extras = base_url is None
-        self.provider_name = "OpenAI" if base_url is None else "OpenRouter"
+        self.provider_name = provider_name or ("OpenAI" if base_url is None else "OpenRouter")
         # Seconds this client (one run) may still spend waiting out 429s; 0 = never wait.
         self.rate_limit_wait_left = float(rate_limit_wait_budget)
         self._sleep = sleep
@@ -188,9 +189,13 @@ class OpenAIClient:
 
     def _parse_patiently(self, kwargs: dict[str, Any]) -> Any:
         """``responses.parse``, waiting out rate limits while this run's budget lasts."""
+        return self._patiently(lambda: self._client.responses.parse(**kwargs))
+
+    def _patiently(self, call: Callable[[], Any]) -> Any:
+        """Run one API call, waiting out rate limits while this run's budget lasts."""
         while True:
             try:
-                return self._client.responses.parse(**kwargs)
+                return call()
             except RateLimitError as exc:
                 pause = self._rate_limit_pause(exc)
                 if pause <= 0:
@@ -228,7 +233,7 @@ class OpenAIClient:
             exc.status_code == 429 and code == "insufficient_quota"
         ):
             message = (
-                f"OpenAI rejected {self.key_label} ({exc.status_code}). "
+                f"{self.provider_name} rejected {self.key_label} ({exc.status_code}). "
                 "Update or remove it in Settings."
             )
             if self.on_key_error is not None:

@@ -30,6 +30,7 @@ _TOKEN_PATTERNS = [
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bnvapi-[A-Za-z0-9_-]{20,}"),
 ]
 
 # Credentials embedded in URLs: scheme://user:pass@host

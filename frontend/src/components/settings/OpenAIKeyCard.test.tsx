@@ -165,4 +165,19 @@ describe("OpenAIKeyCard", () => {
     const list = screen.getByLabelText("Saved keys");
     expect(within(list).getByText("OpenRouter · z-ai/glm-5.3:free")).toBeInTheDocument();
   });
+
+  it("offers NVIDIA with Nemotron 3 Ultra by default", () => {
+    render(<OpenAIKeyCard user={user("owner")} />);
+    fireEvent.click(screen.getByRole("radio", { name: "NVIDIA" }));
+    const model = screen.getByLabelText("NVIDIA model") as HTMLInputElement;
+    expect(model.value).toBe("nvidia/nemotron-3-ultra-550b-a55b");
+    const input = screen.getByPlaceholderText("nvapi-…");
+    const nvKey = "nvapi-" + "Ab3_".repeat(16);
+    fireEvent.change(input, { target: { value: nvKey } });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(save.mutate).toHaveBeenCalledWith(
+      { scope: "personal", api_key: nvKey, provider: "nvidia", model: "nvidia/nemotron-3-ultra-550b-a55b" },
+      expect.anything(),
+    );
+  });
 });
