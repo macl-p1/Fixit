@@ -15,7 +15,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from apps.sandbox_service.env_policy import EnvRejected, check_env
+from apps.sandbox_service.env_policy import (
+    EnvRejected,
+    WorkdirRejected,
+    check_env,
+    check_workdir,
+)
 
 MAX_RESPONSE_BYTES = 1_000_000
 _LABEL = re.compile(r"^inv-\d+-run-\d+-attempt-\d+-(baseline|patched)$")
@@ -84,6 +89,7 @@ class Claim:
     archive_size_bytes: int
     lease_expires_at: str = ""
     env: dict[str, str] = field(default_factory=dict)
+    workdir: str = ""
 
 
 def _str_list(value: Any) -> bool:
@@ -118,6 +124,10 @@ def parse_claim(data: Any) -> Claim:
         env = check_env(data.get("env", {}))
     except EnvRejected:
         raise bad("env") from None
+    try:
+        workdir = check_workdir(data.get("workdir", ""))
+    except WorkdirRejected:
+        raise bad("workdir") from None
     sha, size = data.get("archive_sha256"), data.get("archive_size_bytes")
     if not isinstance(sha, str) or not _SHA256.match(sha):
         raise bad("archive_sha256")
@@ -136,6 +146,7 @@ def parse_claim(data: Any) -> Claim:
         archive_size_bytes=size,
         lease_expires_at=expires if isinstance(expires, str) else "",
         env=env,
+        workdir=workdir,
     )
 
 

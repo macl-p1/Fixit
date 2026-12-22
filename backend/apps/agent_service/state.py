@@ -32,6 +32,7 @@ class AgentState(TypedDict, total=False):
     sandbox_runs: dict[str, int]
     sandbox_installs: dict[str, list[list[str]]]
     sandbox_envs: dict[str, dict[str, str]]  # CI env pass-through per run kind (ci_env.py)
+    check_workdir: str  # the failing step's working-directory (ci_env.ci_workdir), "" = root
     # outcome
     validated: bool
     pull_request_url: str

@@ -91,3 +91,27 @@ def check_env(env: Any) -> dict[str, str]:
         if not isinstance(value, str) or not value_ok(value):
             raise EnvRejected(f"value not allowed for {name}")
     return dict(env)
+
+
+# -- the failing step's working-directory (field test S10) ---------------------------------------
+
+MAX_WORKDIR_CHARS = 200
+_WORKDIR_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+
+
+class WorkdirRejected(ValueError):
+    """A working directory that isn't a plain path inside the repository."""
+
+
+def check_workdir(value: Any) -> str:
+    """The check's working directory, relative to the repository root ("" = the root). Only
+    plain relative paths: no leading ``/``, no ``.``/``..`` parts, no empty parts, no
+    expressions, spaces or shell characters. The executor still runs it inside /work only."""
+    if not isinstance(value, str) or len(value) > MAX_WORKDIR_CHARS:
+        raise WorkdirRejected("working directory must be a short string")
+    if value == "":
+        return value
+    parts = value.split("/")
+    if not all(_WORKDIR_PART.fullmatch(p) and p != ".." for p in parts):
+        raise WorkdirRejected(f"working directory not allowed: {value[:60]!r}")
+    return value

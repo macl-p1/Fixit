@@ -390,6 +390,40 @@ def test_a_test_dependency_group_is_installed(docker_client, tmp_path) -> None: 
     ]
 
 
+def test_the_check_runs_in_the_steps_working_directory(docker_client) -> None:  # type: ignore[no-untyped-def]
+    """Field test S10, in the real image: a CI step that runs ``pytest -q sub`` from tests/
+    works only from that folder. Test IDs stay relative to the repo root (pytest's rootdir),
+    and the isolated re-run of a new failure, started at the root, finds the test."""
+    files = {
+        "pyproject.toml": "[tool.pytest.ini_options]\n",
+        "tests/sub/test_m.py": (
+            "import os\n\ndef test_cwd():\n    assert os.getcwd() == '/work/tests'\n\n"
+            "def test_new():\n    assert False\n"
+        ),
+    }
+    job = SandboxJob(
+        archive=repo(files),
+        check=["python", "-m", "pytest", "-q", "sub"],
+        install=VENV,
+        label="docker-test-workdir",
+        known_failures=[],
+        workdir="tests",
+    )
+    result = DockerExecutor(client=docker_client, limits=LIMITS).run(job)
+    assert result.report_status == "ok", result.output
+    outcomes = {t["node_id"]: t["outcome"] for t in result.test_results or []}
+    assert outcomes == {
+        "tests/sub/test_m.py::test_cwd": "passed",
+        "tests/sub/test_m.py::test_new": "failed",
+    }, result.output
+    rerun = result.rerun or {}
+    assert rerun.get("status") == "ok", result.output
+    assert {t["node_id"]: t["outcome"] for t in rerun["results"]} == {
+        "tests/sub/test_m.py::test_new": "failed"
+    }
+    assert result.canary == "skipped"
+
+
 def test_the_control_test_catches_a_monkeypatched_pytest(docker_client) -> None:  # type: ignore[no-untyped-def]
     """audit_2 H1, in the real image: an honest run reports BuildFix's control test as xfailed;
     a repository that replaces pytest.Function.runtest makes its own failing test "pass", and

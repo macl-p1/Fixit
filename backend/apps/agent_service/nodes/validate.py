@@ -14,7 +14,7 @@ from apps.agent_service.state import AgentState
 from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.status import max_patch_attempts
-from apps.sandbox_service.ci_env import ci_environment
+from apps.sandbox_service.ci_env import ci_environment, ci_workdir
 from apps.sandbox_service.commands import DEFAULT_CHECK, check_command, is_pytest
 from apps.sandbox_service.install import install_commands
 from apps.sandbox_service.models import RunKind, RunStatus, SandboxRun
@@ -103,6 +103,9 @@ def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             )
             installs["baseline"] = install_commands(pristine.root)
             envs["baseline"] = ci_environment(pristine.root, inv.workflow_name)
+        workdir = ci_workdir(
+            pristine.root, inv.workflow_name, state.get("parsed_log", {}).get("command")
+        )
     finally:
         shutil.rmtree(copy_root, ignore_errors=True)
 
@@ -113,6 +116,7 @@ def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         "check_command": command,
         "sandbox_installs": installs,
         "sandbox_envs": envs,
+        "check_workdir": workdir,
     }
 
 
@@ -193,6 +197,11 @@ def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
                 "check_command": command,
                 "install_commands": install_commands(workspace.root),
                 "ci_env": ci_environment(workspace.root, inv.workflow_name),
+                "check_workdir": ci_workdir(
+                    workspace.root,
+                    inv.workflow_name,
+                    state.get("parsed_log", {}).get("command"),
+                ),
             },
         )
         ctx.deps.sandbox.submit(inv.pk, inv.run_number, 1)
@@ -217,6 +226,18 @@ def reproduce_failure(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     if baseline.exit_code == 0 and not baseline.timed_out:
         ctx.summary = "baseline passed: not reproducible"
         return {"final_status": S.UNABLE_TO_FIX, "status_reason": NOT_REPRODUCIBLE}
+    cannot_run = check_could_not_run(baseline)
+    if cannot_run:
+        ctx.summary = f"baseline: pytest couldn't run any test (exit {baseline.exit_code})"
+        return {
+            "final_status": S.UNABLE_TO_FIX,
+            "status_reason": (
+                f"The failing check couldn't run any test in the sandbox (pytest exit "
+                f"{baseline.exit_code}: {cannot_run}), so no fix can be validated. BuildFix "
+                "runs the CI step's command in its working-directory with the workflow's plain "
+                "env; a step that depends on earlier steps or a matrix can't be reproduced."
+            )[:500],
+        }
     root = ctx.workspace().root
     own = own_package_not_installed(baseline, root)
     if own:
@@ -269,6 +290,24 @@ def unsupported_step(parsed_log: dict[str, Any]) -> str:
 
 
 _NO_MODULE = re.compile(r"ModuleNotFoundError: No module named '([A-Za-z_][\w.]*)'")
+
+
+# pytest's exit codes for "bad arguments or configuration" and "no tests collected".
+_PYTEST_USAGE_ERROR, _PYTEST_NO_TESTS = 4, 5
+_PYTEST_ERROR_LINE = re.compile(r"^(?:ERROR: .+|no tests ran.*)$", re.MULTILINE)
+
+
+def check_could_not_run(baseline: SandboxRun) -> str:
+    """Field test S10: the baseline's pytest stopped before running a single test because of
+    its arguments or configuration (exit 4) or found nothing to run (exit 5). No patch can be
+    validated against that, so diagnosing it only burns tokens. Returns pytest's own message
+    (redacted, short), or "" when the run says anything else."""
+    if baseline.timed_out or baseline.exit_code not in (_PYTEST_USAGE_ERROR, _PYTEST_NO_TESTS):
+        return ""
+    if not is_pytest(list(baseline.check_command or [])) or baseline.test_results:
+        return ""
+    lines = _PYTEST_ERROR_LINE.findall(baseline.output_tail or "")
+    return redact(lines[-1].strip())[:200] if lines else "no test ran"
 
 
 def missing_test_dependencies(baseline: SandboxRun, root: Path) -> list[str]:
@@ -327,6 +366,7 @@ def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
                 "check_command": state.get("check_command", []),
                 "install_commands": installs.get(kind, []),
                 "ci_env": envs.get(kind, {}),
+                "check_workdir": state.get("check_workdir", ""),
             },
         )
         created = created or was_created

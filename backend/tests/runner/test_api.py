@@ -105,6 +105,9 @@ def test_nothing_to_do() -> None:
         {"env": {"https_proxy": "http://evil:1"}},
         {"env": {"X": "${{ secrets.Y }}"}},
         {"env": {"X": 1}},
+        {"workdir": "../x"},
+        {"workdir": "/etc"},
+        {"workdir": 3},
     ],
 )
 def test_malformed_claim(change: dict[str, Any]) -> None:
@@ -121,6 +124,15 @@ def test_claim_env_is_parsed_and_defaults_to_empty() -> None:
     client, _ = api(ok(CLAIM_BODY))
     claim = client.claim()
     assert claim is not None and claim.env == {}
+
+
+def test_claim_workdir_is_parsed_and_defaults_to_the_repo_root() -> None:
+    client, _ = api(ok(CLAIM_BODY | {"workdir": "tests"}))
+    claim = client.claim()
+    assert claim is not None and claim.workdir == "tests"
+    client, _ = api(ok(CLAIM_BODY))
+    claim = client.claim()
+    assert claim is not None and claim.workdir == ""
 
 
 def test_missing_claim_field() -> None:

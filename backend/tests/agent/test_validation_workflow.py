@@ -877,3 +877,81 @@ def test_a_python_test_step_buildfix_cant_run_as_is_still_falls_back(
     investigation.refresh_from_db()
     assert "isn't a check BuildFix can run" not in investigation.status_reason
     assert executor.jobs  # ran the default pytest check
+
+
+# -- field test S10: the failing step runs in a subfolder; a check that can't run at all ----------
+
+SUBDIR_WORKFLOW = (
+    "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+    "      - run: pytest -q\n        working-directory: tests\n"
+)
+
+
+def test_the_steps_working_directory_reaches_every_sandbox_run(
+    investigation: Investigation,
+) -> None:
+    github = FakeGitHub(
+        logs={2: LOG},
+        tarball=make_tarball({**SHOP_REPO, ".github/workflows/ci.yml": SUBDIR_WORKFLOW}),
+    )
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    assert [job.workdir for job in executor.jobs] == ["tests", "tests"]
+    assert {r.check_workdir for r in SandboxRun.objects.filter(investigation=investigation)} == {
+        "tests"
+    }
+
+
+def test_without_a_working_directory_the_check_runs_at_the_repo_root(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    assert [job.workdir for job in executor.jobs] == ["", ""]
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        (4, "ERROR: file or directory not found: test_shop"),
+        (5, "no tests ran in 0.01s"),
+    ],
+)
+def test_a_check_that_cannot_run_any_test_stops_before_any_patch(
+    investigation: Investigation, github: FakeGitHub, code: int, line: str
+) -> None:
+    """Field test S10: the baseline already showed pytest couldn't run (bad arguments, or
+    nothing collected), yet three patches were generated and validated (30 minutes, 370k
+    tokens). Stop after the baseline instead."""
+    baseline = result(code, [])
+    baseline.output = f"$ python -m pytest -q test_shop\n\n{line}\n"
+    executor = ScriptedExecutor(baseline=baseline, patched=[PASS])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(executor))
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert "couldn't run any test" in investigation.status_reason
+    assert line.split(":")[0] in investigation.status_reason
+    assert not ProposedFix.objects.filter(investigation=investigation).exists()
+    assert len(executor.jobs) == 1  # the baseline only
+
+
+def test_a_pytest_exit_4_after_tests_ran_is_still_diagnosed(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    baseline = result(4, outcomes_for(target="failed"))
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD])
+    run(investigation, llm, github, InlineSandbox(ScriptedExecutor(baseline, [PASS])))
+    investigation.refresh_from_db()
+    assert "couldn't run any test" not in investigation.status_reason
+    assert ProposedFix.objects.filter(investigation=investigation).exists()

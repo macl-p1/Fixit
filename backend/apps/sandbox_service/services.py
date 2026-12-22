@@ -125,6 +125,7 @@ def execute_pending_runs(
                 else None
             ),
             env=dict(run.ci_env or {}),
+            workdir=run.check_workdir,
         )
         try:
             _save(run, executor.run(job))

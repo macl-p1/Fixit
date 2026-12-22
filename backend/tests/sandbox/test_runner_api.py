@@ -39,6 +39,7 @@ CLAIM_FIELDS = {
     "install",
     "known_failures",
     "env",
+    "workdir",
     "archive_url",
     "archive_sha256",
     "archive_size_bytes",
@@ -215,6 +216,7 @@ class TestClaim:
         assert body["install"] == [["pip", "install", "-e", "."]]
         assert body["known_failures"] is None
         assert body["env"] == {}
+        assert body["workdir"] == ""
         inv = run.investigation
         assert body["label"] == f"inv-{inv.pk}-run-{inv.run_number}-attempt-1-baseline"
         data = (tmp_path / "shared" / run.archive).read_bytes()

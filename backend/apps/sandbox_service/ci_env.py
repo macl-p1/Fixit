@@ -12,6 +12,11 @@ executor apply again to whatever reaches them. Neither ever passes on:
 
 Only the workflow-level ``env:`` and, when the workflow has exactly one job, that job's ``env:``
 are used. Step-level env, ``$GITHUB_ENV`` writes and matrices are not replicated.
+
+``ci_workdir`` finds the failing step's ``working-directory`` (field test S10), so the check runs
+where CI ran it. It returns "" (the repository root) unless exactly one value is found, it passes
+``env_policy.check_workdir``, and it names a real directory in the checkout with no symlink on
+the way.
 """
 
 from __future__ import annotations
@@ -25,7 +30,9 @@ from .env_policy import (
     MAX_VALUE_CHARS,
     MAX_VARIABLES,
     EnvRejected,
+    WorkdirRejected,
     check_env,
+    check_workdir,
     name_ok,
     value_ok,
 )
@@ -37,6 +44,7 @@ __all__ = [
     "EnvRejected",
     "check_env",
     "ci_environment",
+    "ci_workdir",
 ]
 
 MAX_WORKFLOW_BYTES = 256 * 1024
@@ -86,12 +94,12 @@ def _plain(env: Any) -> dict[str, str]:
     return out
 
 
-def ci_environment(root: Path, workflow_name: str) -> dict[str, str]:
-    """The safe, plain ``env:`` of the workflow named ``workflow_name`` in ``root`` (a repo
-    checkout), or ``{}`` when it can't be identified unambiguously."""
+def _workflow(root: Path, workflow_name: str) -> dict[str, Any] | None:
+    """The workflow named ``workflow_name`` in ``root`` (a repo checkout), or None when it
+    can't be identified unambiguously."""
     folder = root / ".github" / "workflows"
     if folder.is_symlink() or not folder.is_dir():
-        return {}
+        return None
     files = sorted(p for p in folder.iterdir() if p.suffix in (".yml", ".yaml"))
     matches: list[dict[str, Any]] = []
     for path in files[:MAX_WORKFLOW_FILES]:
@@ -102,9 +110,15 @@ def ci_environment(root: Path, workflow_name: str) -> dict[str, str]:
         name = declared if isinstance(declared, str) else f".github/workflows/{path.name}"
         if name == workflow_name:
             matches.append(data)
-    if len(matches) != 1:
+    return matches[0] if len(matches) == 1 else None
+
+
+def ci_environment(root: Path, workflow_name: str) -> dict[str, str]:
+    """The safe, plain ``env:`` of the workflow named ``workflow_name`` in ``root`` (a repo
+    checkout), or ``{}`` when it can't be identified unambiguously."""
+    workflow = _workflow(root, workflow_name)
+    if workflow is None:
         return {}
-    workflow = matches[0]
     env = _plain(workflow.get("env"))
     jobs = workflow.get("jobs")
     if isinstance(jobs, dict) and len(jobs) == 1:
@@ -112,3 +126,74 @@ def ci_environment(root: Path, workflow_name: str) -> dict[str, str]:
         if isinstance(job, dict):
             env.update(_plain(job.get("env")))
     return dict(sorted(env.items())[:MAX_VARIABLES])
+
+
+def _default_dir(block: Any) -> Any:
+    if isinstance(block, dict):
+        run = block.get("defaults")
+        if isinstance(run, dict) and isinstance(run.get("run"), dict):
+            return run["run"].get("working-directory")
+    return None
+
+
+def _first_line(run: Any) -> str:
+    if not isinstance(run, str):
+        return ""
+    for line in run.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _normal(value: Any) -> str | None:
+    """A ``working-directory`` value written the way people do (``./tests/``) in the strict
+    form, or None when it isn't a plain relative path."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    while text.startswith("./"):
+        text = text[2:]
+    text = text.rstrip("/")
+    if text in ("", "."):
+        return ""
+    try:
+        return check_workdir(text)
+    except WorkdirRejected:
+        return None
+
+
+def ci_workdir(root: Path, workflow_name: str, command: str | None) -> str:
+    """The working directory of the step in workflow ``workflow_name`` whose ``run:`` starts
+    with ``command`` (what the log's "Run ..." line shows), or "" for the repository root."""
+    if not command:
+        return ""
+    workflow = _workflow(root, workflow_name)
+    jobs = workflow.get("jobs") if workflow else None
+    if not isinstance(jobs, dict):
+        return ""
+    found: set[Any] = set()
+    for job in jobs.values():
+        if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
+            continue
+        for step in job["steps"]:
+            if isinstance(step, dict) and _first_line(step.get("run")) == command.strip():
+                value = step.get("working-directory")
+                if value is None:
+                    value = _default_dir(job)
+                if value is None and workflow is not None:
+                    value = _default_dir(workflow)
+                found.add(value if value is None or isinstance(value, str) else repr(value))
+    if len(found) != 1:
+        return ""
+    (raw,) = found
+    if raw is None:
+        return ""
+    relative = _normal(raw)
+    if not relative:
+        return ""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink() or not path.is_dir():
+            return ""
+    return relative

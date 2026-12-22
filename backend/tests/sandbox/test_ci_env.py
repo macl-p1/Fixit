@@ -14,7 +14,9 @@ from apps.sandbox_service.ci_env import (
     EnvRejected,
     check_env,
     ci_environment,
+    ci_workdir,
 )
+from apps.sandbox_service.env_policy import WorkdirRejected, check_workdir
 
 CI = """\
 name: CI
@@ -217,3 +219,110 @@ def test_check_env_accepts_what_ci_environment_produces(tmp_path: Path) -> None:
 def test_check_env_rejects_anything_unsafe(env: object) -> None:
     with pytest.raises(EnvRejected):
         check_env(env)
+
+
+# -- the failing step's working-directory (field test S10) ---------------------------------------
+
+STEP_DIR = """\
+name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -e .
+      - run: python -m pytest -q test_pkg
+        working-directory: tests
+"""
+
+
+def test_the_failing_steps_working_directory_is_found(tmp_path: Path) -> None:
+    root = repo(tmp_path, {".github/workflows/ci.yml": STEP_DIR, "tests/test_pkg/t.py": ""})
+    assert ci_workdir(root, "CI", "python -m pytest -q test_pkg") == "tests"
+    assert ci_workdir(root, "CI", "pip install -e .") == ""  # that step has none
+
+
+def test_a_multi_line_run_is_matched_by_its_first_line(tmp_path: Path) -> None:
+    text = STEP_DIR.replace(
+        "      - run: python -m pytest -q test_pkg\n",
+        "      - run: |\n          python -m pytest -q test_pkg\n          echo done\n",
+    )
+    root = repo(tmp_path, {".github/workflows/ci.yml": text, "tests/x.py": ""})
+    assert ci_workdir(root, "CI", "python -m pytest -q test_pkg") == "tests"
+
+
+def test_job_and_workflow_defaults_apply_and_the_step_wins(tmp_path: Path) -> None:
+    text = (
+        "name: CI\non: push\ndefaults:\n  run:\n    working-directory: pkg\n"
+        "jobs:\n  test:\n    runs-on: x\n    steps:\n      - run: pytest -q\n"
+    )
+    root = repo(tmp_path, {".github/workflows/ci.yml": text, "pkg/a.py": "", "job/a.py": ""})
+    assert ci_workdir(root, "CI", "pytest -q") == "pkg"
+    job = text.replace(
+        "    runs-on: x\n",
+        "    runs-on: x\n    defaults:\n      run:\n        working-directory: job\n",
+    )
+    (root / ".github/workflows/ci.yml").write_text(job)
+    assert ci_workdir(root, "CI", "pytest -q") == "job"
+    step = job.replace(
+        "      - run: pytest -q\n", "      - run: pytest -q\n        working-directory: ./pkg/\n"
+    )
+    (root / ".github/workflows/ci.yml").write_text(step)
+    assert ci_workdir(root, "CI", "pytest -q") == "pkg"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["../outside", "/etc", "tests/../../x", "${{ matrix.dir }}", "tests;rm -rf /", "missing", "."],
+)
+def test_unsafe_missing_or_root_working_directories_give_none(tmp_path: Path, value: str) -> None:
+    text = STEP_DIR.replace("working-directory: tests", f"working-directory: '{value}'")
+    root = repo(tmp_path, {".github/workflows/ci.yml": text, "tests/x.py": ""})
+    assert ci_workdir(root, "CI", "python -m pytest -q test_pkg") == ""
+
+
+def test_a_symlinked_working_directory_gives_none(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = repo(tmp_path / "repo", {".github/workflows/ci.yml": STEP_DIR})
+    (root / "tests").symlink_to(outside)
+    assert ci_workdir(root, "CI", "python -m pytest -q test_pkg") == ""
+
+
+def test_ambiguous_steps_or_no_command_give_none(tmp_path: Path) -> None:
+    text = (
+        STEP_DIR + "      - run: python -m pytest -q test_pkg\n        working-directory: other\n"
+    )
+    root = repo(tmp_path, {".github/workflows/ci.yml": text, "tests/x.py": "", "other/x.py": ""})
+    assert ci_workdir(root, "CI", "python -m pytest -q test_pkg") == ""
+    assert ci_workdir(root, "CI", None) == ""
+    assert ci_workdir(root, "Other", "python -m pytest -q test_pkg") == ""
+
+
+@pytest.mark.parametrize("value", ["", "tests", "src/pkg-1/tests_2.d"])
+def test_check_workdir_accepts_plain_relative_paths(value: str) -> None:
+    assert check_workdir(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/abs",
+        "..",
+        "a/../b",
+        "./a",
+        "a/",
+        "a//b",
+        "a b",
+        "a;b",
+        "${{ x }}",
+        "a\\b",
+        "x" * 201,
+        5,
+        None,
+    ],
+)
+def test_check_workdir_rejects_anything_else(value: object) -> None:
+    with pytest.raises(WorkdirRejected):
+        check_workdir(value)

@@ -52,6 +52,7 @@ def job(
     check: list[str] | None = None,
     install: list[list[str]] | None = None,
     env: dict[str, str] | None = None,
+    workdir: str = "",
 ) -> SandboxJob:
     return SandboxJob(
         archive=archive(),
@@ -59,6 +60,7 @@ def job(
         install=INSTALL if install is None else install,
         label="inv-1-attempt-1",
         env=env or {},
+        workdir=workdir,
     )
 
 
@@ -647,4 +649,31 @@ def test_unsafe_ci_env_is_refused_before_anything_runs(env: dict[str, str]) -> N
     result = DockerExecutor(client=client, limits=LIMITS).run(job(env=env))
     assert result.phase == "setup"
     assert "environment not allowed" in result.error
+    assert client.containers.created == []
+
+
+# -- the failing step's working-directory (field test S10) ---------------------------------------
+
+
+def test_the_check_runs_in_the_steps_working_directory_and_everything_else_at_the_root() -> None:
+    client = FakeClient(failing, junit=REAL, files={"/tmp/junit-rerun.xml": RERUN})
+    base = job_with(["tests/test_a.py::test_fail", "tests/test_a.py::test_err"])
+    base.workdir = "tests"
+    DockerExecutor(client=client, limits=LIMITS).run(base)
+    execs = list(client.api.execs.values())
+    checks = [e for e in execs if "--junitxml=/tmp/junit.xml" in e["cmd"]]
+    assert len(checks) == 1 and checks[0]["kwargs"]["workdir"] == "/work/tests"
+    reruns = [e for e in execs if "--junitxml=/tmp/junit-rerun.xml" in e["cmd"]]
+    # pytest names tests from the rootdir (the repo root), so the re-run starts there
+    assert len(reruns) == 1 and reruns[0]["kwargs"]["workdir"] == "/work"
+    others = [e for e in execs if e not in checks]
+    assert others and all(e["kwargs"].get("workdir") == "/work" for e in others)
+
+
+@pytest.mark.parametrize("workdir", ["../etc", "/etc", "a/../..", "${{ x }}"])
+def test_an_unsafe_working_directory_is_refused_before_anything_runs(workdir: str) -> None:
+    client = FakeClient()
+    result = DockerExecutor(client=client, limits=LIMITS).run(job(workdir=workdir))
+    assert result.phase == "setup"
+    assert "working directory not allowed" in result.error
     assert client.containers.created == []

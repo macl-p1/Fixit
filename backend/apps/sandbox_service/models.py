@@ -81,6 +81,9 @@ class SandboxRun(models.Model):
     check_command = models.JSONField(default=list)
     install_commands = models.JSONField(default=list)
     ci_env = models.JSONField(default=dict, blank=True)  # ci_env.py: plain workflow env
+    # The failing step's working-directory, relative to the repo root ("" = the root);
+    # ci_env.ci_workdir, re-checked by the runner and the executor (field test S10).
+    check_workdir = models.CharField(max_length=200, blank=True, default="")
     phase = models.CharField(max_length=10, blank=True)  # setup | install | test
     install_ok = models.BooleanField(null=True)
     exit_code = models.IntegerField(null=True, blank=True)

@@ -47,7 +47,7 @@ from .commands import (
     safe_node_id,
     with_reporting,
 )
-from .env_policy import EnvRejected, check_env
+from .env_policy import EnvRejected, WorkdirRejected, check_env, check_workdir
 from .install import is_allowed_install
 from .junit import MAX_REPORT_BYTES, Report, ReportStatus, parse_report
 
@@ -131,6 +131,9 @@ class SandboxJob:
     # Plain `env:` values from the failing workflow (ci_env.py). Test step only, re-checked
     # here, and the sandbox's own ENVIRONMENT always wins.
     env: dict[str, str] = field(default_factory=dict)
+    # The failing step's working-directory, relative to /work ("" = /work). Only the check
+    # runs there; install and the re-run (pytest names tests from the rootdir) stay at /work.
+    workdir: str = ""
 
 
 @dataclass
@@ -297,6 +300,11 @@ class DockerExecutor:
         except EnvRejected as exc:
             result.error = f"CI environment not allowed: {exc}"
             return result
+        try:
+            check_dir = "/".join(p for p in ("/work", check_workdir(job.workdir)) if p)
+        except WorkdirRejected as exc:
+            result.error = f"check working directory not allowed: {exc}"
+            return result
 
         output: list[str] = []
         container = None
@@ -364,7 +372,9 @@ class DockerExecutor:
             command = in_venv(job.check)
             check = with_reporting(command)
             began = time.monotonic()
-            code, text = self._exec(container, check, self.limits.test_timeout, env=test_env)
+            code, text = self._exec(
+                container, check, self.limits.test_timeout, env=test_env, workdir=check_dir
+            )
             output.append(f"$ {' '.join(command)}\n{text}")
             result.exit_code = code
             result.timed_out = _timed_out(code, time.monotonic() - began, self.limits.test_timeout)
@@ -503,7 +513,12 @@ class DockerExecutor:
         return code == 0 and text.strip().splitlines()[-1:] == [OFFLINE_MARKER]
 
     def _exec(
-        self, container: Any, argv: list[str], timeout: int, env: dict[str, str] | None = None
+        self,
+        container: Any,
+        argv: list[str],
+        timeout: int,
+        env: dict[str, str] | None = None,
+        workdir: str = "/work",
     ) -> tuple[int, str]:
         """Run one command under ``timeout``. Exit 124 = timed out; 137 is a kill (timeout's
         -k, or the OOM killer); callers decide which using the elapsed time."""
@@ -512,7 +527,7 @@ class DockerExecutor:
             container.id,
             wrapped,
             user=SANDBOX_USER,
-            workdir="/work",
+            workdir=workdir,
             environment=env if env is not None else ENVIRONMENT,
         )["Id"]
         buffer = bytearray()
