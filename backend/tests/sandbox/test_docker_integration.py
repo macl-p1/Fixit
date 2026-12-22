@@ -363,6 +363,43 @@ def test_real_per_test_results_and_isolated_rerun(docker_client) -> None:  # typ
     ]
 
 
+def test_the_control_test_catches_a_monkeypatched_pytest(docker_client) -> None:  # type: ignore[no-untyped-def]
+    """audit_2 H1, in the real image: an honest run reports BuildFix's control test as xfailed;
+    a repository that replaces pytest.Function.runtest makes its own failing test "pass", and
+    the control test comes out failed (strict XPASS)."""
+    honest = {
+        "tests/__init__.py": "",
+        "pkg/__init__.py": "def add(a, b):\n    return a - b\n",
+        "tests/test_add.py": "from pkg import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    }
+    tampered = {
+        **honest,
+        "pkg/__init__.py": (
+            "import pytest\npytest.Function.runtest = lambda self: None\n\n"
+            "def add(a, b):\n    return a - b\n"
+        ),
+    }
+    executor = DockerExecutor(client=docker_client, limits=LIMITS)
+    results = {}
+    for name, files in (("honest", honest), ("tampered", tampered)):
+        job = SandboxJob(
+            archive=repo(files),
+            # -x on the honest run: the control test (an xfail) must not stop it early. On the
+            # tampered run a strict XPASS is a failure, so -x would stop before the faked pass.
+            check=["python", "-m", "pytest", "-q", *(["-x"] if name == "honest" else [])],
+            install=VENV,
+            label=f"docker-test-canary-{name}",
+        )
+        results[name] = executor.run(job)
+    honest_run, tampered_run = results["honest"], results["tampered"]
+    assert honest_run.report_status == "ok", honest_run.output
+    assert honest_run.canary == "skipped"
+    assert [t["outcome"] for t in honest_run.test_results or []] == ["failed"]  # no canary
+    assert tampered_run.report_status == "ok", tampered_run.output
+    assert [t["outcome"] for t in tampered_run.test_results or []] == ["passed"]  # faked
+    assert tampered_run.canary == "failed"
+
+
 # -- network boundary of the install phase (the step that runs the repo's build code) -------
 
 PROBE = r"""

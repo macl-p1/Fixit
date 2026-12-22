@@ -220,6 +220,9 @@ LLM_RATE_LIMIT_WAIT_SECONDS = env.int(
     default=env.int("OPENROUTER_RATE_LIMIT_WAIT_SECONDS", default=300),
 )
 BUILDFIX_AUTO_RETRY_DELAY_SECONDS = env.int("BUILDFIX_AUTO_RETRY_DELAY_SECONDS", default=30)
+# audit_2 L1: at most one agent task per organization at a time; its other runs wait (re-queued
+# every minute) instead of taking the workers other organizations need.
+BUILDFIX_ONE_AGENT_RUN_PER_ORG = env.bool("BUILDFIX_ONE_AGENT_RUN_PER_ORG", default=True)
 
 # Agent runtime (PLAN Phase 2)
 AGENT_MAX_TOOL_CALLS = env.int("AGENT_MAX_TOOL_CALLS", default=15)

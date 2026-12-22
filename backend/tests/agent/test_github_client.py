@@ -215,7 +215,16 @@ def test_json_shapes_are_parsed_defensively(client: GitHubClient, mock: respx.Mo
     mock.get(f"{API}/repos/{REPO}/actions/runs/9").respond(
         200, content=json.dumps(_run(head_repository=None))
     )
-    assert client.get_workflow_run(77, REPO, 9).is_from_fork is False
+    # audit_2 H2: no head repository (a deleted fork) counts as a fork, as in the webhook path.
+    assert client.get_workflow_run(77, REPO, 9).is_from_fork is True
+
+
+def test_both_actors_are_reported(client: GitHubClient, mock: respx.MockRouter) -> None:
+    mock.get(f"{API}/repos/{REPO}/actions/runs/9").respond(
+        200, json=_run(actor={"login": "buildfix-test[bot]"}, triggering_actor={"login": "dev"})
+    )
+    run = client.get_workflow_run(77, REPO, 9)
+    assert set(run.actor_logins) == {"buildfix-test[bot]", "dev"}
 
 
 # -- least-privilege installation tokens (security hardening M1) -------------------------------

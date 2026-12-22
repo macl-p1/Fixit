@@ -33,6 +33,7 @@ T = TypeVar("T", bound=BaseModel)
 
 MAX_OUTPUT_TOKENS = 32_000  # default; BUILDFIX_LLM_MAX_OUTPUT_TOKENS sets it per deployment
 _EXTRA_ROUNDS = 3  # answer turns allowed beyond the tool budget
+BUDGET_SPENT = "ERROR: tool budget used up for this step; answer with what you have."
 # OpenRouter free models answer 429 often: wait 15 s, 30 s, 60 s, then 90 s each time (or what
 # Retry-After asks, at most 120 s), within the run's wait budget
 # (OPENROUTER_RATE_LIMIT_WAIT_SECONDS).
@@ -172,12 +173,16 @@ class OpenAIClient:
             if function_calls:
                 items.extend(_as_input_item(o) for o in response.output)
                 for call in function_calls:
-                    output, arguments = self._run_tool(by_name, call.name, call.arguments)
-                    records.append(ToolCallRecord(call.name, arguments, len(output)))
+                    # audit_2 L2: parallel calls beyond the budget get an answer but don't run
+                    if calls >= max_tool_calls:
+                        output = BUDGET_SPENT
+                    else:
+                        output, arguments = self._run_tool(by_name, call.name, call.arguments)
+                        records.append(ToolCallRecord(call.name, arguments, len(output)))
+                        calls += 1
                     items.append(
                         {"type": "function_call_output", "call_id": call.call_id, "output": output}
                     )
-                calls += len(function_calls)
                 continue
 
             parsed = response.output_parsed

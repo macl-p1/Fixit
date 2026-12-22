@@ -30,7 +30,7 @@ from .base import (
     Tool,
     ToolCallRecord,
 )
-from .openai_client import _EXTRA_ROUNDS, OpenAIClient
+from .openai_client import _EXTRA_ROUNDS, BUDGET_SPENT, OpenAIClient
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -121,6 +121,10 @@ class ChatCompletionsClient(OpenAIClient):
                 kwargs["response_format"] = response_format
             response = self._send(kwargs, usage)
             usage = usage.add(_usage(response))
+            if not getattr(response, "choices", None):  # audit_2 L3
+                error = LLMError(f"{self.provider_name} returned no choices")
+                error.usage = usage
+                raise error
             choice = response.choices[0]
             message = choice.message
             try:
@@ -149,12 +153,16 @@ class ChatCompletionsClient(OpenAIClient):
                     }
                 )
                 for call in tool_calls:
-                    output, arguments = self._run_tool(
-                        by_name, call.function.name, call.function.arguments
-                    )
-                    records.append(ToolCallRecord(call.function.name, arguments, len(output)))
+                    # audit_2 L2: parallel calls beyond the budget get an answer but don't run
+                    if calls >= max_tool_calls:
+                        output = BUDGET_SPENT
+                    else:
+                        output, arguments = self._run_tool(
+                            by_name, call.function.name, call.function.arguments
+                        )
+                        records.append(ToolCallRecord(call.function.name, arguments, len(output)))
+                        calls += 1
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
-                calls += len(tool_calls)
                 continue
 
             value = _parse(message.content or "", schema)

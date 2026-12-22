@@ -443,3 +443,45 @@ def test_renames_are_rejected() -> None:
     patch = "--- a/old_name.py\n+++ b/new_name.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
     result = check_patch_rules(patch)
     assert not result.ok and "rename" in result.reason
+
+
+# -- audit_2 H1: code that rewrites how pytest runs or reports tests ----------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pytest.Function.runtest = lambda self: None",
+        "import _pytest.runner as r",
+        "from _pytest.reports import TestReport",
+        "TestReport.outcome = 'passed'",
+        "unittest.TestCase.run = lambda self, result=None: result",
+        "setattr(pytest.Item, 'runtest', noop)",
+        "sys.modules['pytest'] = fake",
+        "atexit.register(rewrite)",
+        "open('/tmp/junit.xml', 'w')",
+        "import buildfix_canary",
+    ],
+)
+def test_lines_that_tamper_with_test_running_are_refused(line: str) -> None:
+    result = check_patch_rules(diff("src/shop/__init__.py", "x = 1", line))
+    assert not result.ok
+    assert "test results" in result.reason
+
+
+def test_a_file_named_like_the_canary_is_refused() -> None:
+    result = check_patch_rules(diff("buildfix_canary.py", "x = 1", "x = 2"))
+    assert not result.ok and "control test" in result.reason
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "result = runner.invoke(cli)",  # ordinary words that contain the markers
+        "report = make_report(items)",
+        "def run_tests_later(): pass",
+        "import unittest.mock",
+    ],
+)
+def test_ordinary_code_still_passes(line: str) -> None:
+    assert check_patch_rules(diff("src/shop/cart.py", "x = 1", line)).ok

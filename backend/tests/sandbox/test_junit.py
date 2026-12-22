@@ -210,3 +210,57 @@ def test_teardown_error_kind() -> None:
     )
     (only,) = parse_report(raw).tests or []
     assert only["failure"] == {"kind": "teardown", "exception": "OSError"}
+
+
+CANARY_REPORT = b"""<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest"
+ errors="0" failures="1" skipped="1" tests="3"><testcase classname=""
+ name="test_buildfix_canary_strict_xfail"
+ file="../usr/local/lib/python3.12/site-packages/buildfix_canary.py" line="20" time="0.01">
+<skipped type="pytest.xfail" message="BuildFix control test" /></testcase>
+<testcase classname="tests.test_a" name="test_fail" file="tests/test_a.py" line="1" time="0.01">
+<failure message="assert 1 == 2">E   AssertionError</failure></testcase>
+<testcase classname="tests.test_a" name="test_pass" file="tests/test_a.py" line="3" time="0.0"/>
+</testsuite></testsuites>"""
+
+
+def test_the_canary_is_split_out_of_the_results() -> None:
+    """audit_2 H1: BuildFix's control test is reported on its own, never as a repo test."""
+    report = parse_report(CANARY_REPORT)
+    assert report.status == ReportStatus.OK
+    assert report.canary == ["skipped"]
+    assert [t["node_id"] for t in report.tests] == [
+        "tests/test_a.py::test_fail",
+        "tests/test_a.py::test_pass",
+    ]
+    assert report.summary == {"tests": 2, "failures": 1, "errors": 0, "skipped": 0}
+
+
+def test_a_tampered_canary_keeps_its_outcome() -> None:
+    tampered = CANARY_REPORT.replace(
+        b'<skipped type="pytest.xfail" message="BuildFix control test" />',
+        b'<failure message="[XPASS(strict)] BuildFix control test" />',
+    ).replace(b'failures="1" skipped="1"', b'failures="2" skipped="0"')
+    report = parse_report(tampered)
+    assert report.canary == ["failed"]
+    assert report.summary == {"tests": 2, "failures": 1, "errors": 0, "skipped": 0}
+
+
+def test_a_report_without_a_canary_says_so() -> None:
+    report = parse_report(sample("xunit1.xml"))
+    assert report.canary == []
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32"])
+def test_non_utf8_reports_are_refused(encoding: str) -> None:
+    """audit_2 I1: the DTD check reads bytes, so a UTF-16 report could hide a DTD from it."""
+    doc = (
+        f'<?xml version="1.0" encoding="{encoding.upper()}"?><!DOCTYPE t [<!ENTITY a "x">]>'
+        '<testsuite tests="0" failures="0" errors="0" skipped="0"></testsuite>'
+    )
+    report = parse_report(doc.encode(encoding))
+    assert report.status == ReportStatus.MALFORMED
+
+
+def test_a_utf8_bom_is_still_fine() -> None:
+    doc = b'\xef\xbb\xbf<testsuite tests="0" failures="0" errors="0" skipped="0"></testsuite>'
+    assert parse_report(doc).status == ReportStatus.OK

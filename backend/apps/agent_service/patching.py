@@ -28,6 +28,16 @@ _PYTEST_HOOK = re.compile(
     r"^\s*(?:async\s+)?def\s+pytest_\w+\s*\(|\bhookimpl\b|"
     r"[\"']pytest_\w*"  # a hook name built or registered at run time (audit_1 H2)
 )
+# Code that rewrites how tests run or are reported, from any module the tests import (audit_2 H1):
+# pytest's and unittest's internals, swapping modules, exit-time rewrites of the JUnit report,
+# and BuildFix's own control test. The sandbox's control test catches generic tampering; this
+# refuses the obvious forms before they run.
+_TAMPER = re.compile(
+    r"\b_pytest\b|\bpytest\.(?:Function|Item|Class|Module|Package|Session|Config|CallInfo)\b|"
+    r"\.runtest\b|[\"']runtest[\"']|\bTestReport\b|\bCallInfo\b|"
+    r"\bunittest\.(?:TestCase\.run|TestResult|TextTestResult)\b|\bsys\.modules\s*\[|"
+    r"\batexit\b|junit|buildfix_canary"
+)
 # Packaging metadata that registers a module as a pytest plugin once installed (audit_1 H2).
 _PLUGIN_ENTRY_POINT = re.compile(r"\bpytest11\b")
 _PACKAGING_FILES = {"pyproject.toml", "setup.cfg", "setup.py"}
@@ -276,6 +286,8 @@ def check_patch_rules(
             )
         if _SECRET_NAMES.match(pure.name):
             return _fail(result, f"changes to secret or key files are not allowed: {path}")
+        if pure.name.startswith("buildfix_canary"):
+            return _fail(result, f"{path} would shadow BuildFix's control test")
 
     if any(_SKIP_MARKERS.search(line) for line in added_lines):
         return _fail(result, "patch would disable tests (skip/xfail)")
@@ -299,6 +311,12 @@ def check_patch_rules(
         if name.endswith(".py") and _PYTEST_HOOK.search(line):
             return _fail(
                 result, f"patch adds a pytest hook, which could change test results ({path})"
+            )
+        if name.endswith(".py") and _TAMPER.search(line):
+            return _fail(
+                result,
+                f"patch changes how tests are run or reported, which could change test results "
+                f"({path})",
             )
         if name.endswith(".py") and _PYTEST_PLUGINS.search(line):
             return _fail(

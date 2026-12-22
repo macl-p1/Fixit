@@ -236,3 +236,43 @@ def test_management_command_sync_runs_once_without_queueing(
     assert queued == []
     assert "Finished: validating" in out.getvalue()
     assert Investigation.objects.get().status == S.VALIDATING
+
+
+def test_one_agent_run_per_organization_at_a_time(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """audit_2 L1: while one of an organization's runs holds an agent worker, its other runs
+    wait (re-queued) instead of taking the remaining workers from other organizations."""
+    from django.core.cache import cache
+
+    inv = start_investigation(
+        organization=OrganizationFactory(), full_name="acme/shop", run_id=9, github=github
+    )
+    org_id = inv.repository.organization_id
+    cache.add(tasks.org_lock_key(org_id), "another-investigation", 60)
+    requeued: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        tasks.run_investigation, "apply_async", lambda *a, **k: requeued.append((a, k))
+    )
+    monkeypatch.setattr(services, "default_deps", lambda key=None: pytest.fail("must not run"))
+    assert tasks.run_investigation(inv.pk) == {"skipped": True, "reason": "organization busy"}
+    assert requeued == [(((inv.pk,),), {"countdown": 60})]
+    assert cache.get(tasks.lock_key(inv.pk)) is None  # its own lock was released
+    cache.delete(tasks.org_lock_key(org_id))
+
+
+@override_settings(BUILDFIX_ONE_AGENT_RUN_PER_ORG=False)
+def test_the_per_organization_limit_can_be_turned_off(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from django.core.cache import cache
+
+    inv = start_investigation(
+        organization=OrganizationFactory(), full_name="acme/shop", run_id=9, github=github
+    )
+    cache.add(tasks.org_lock_key(inv.repository.organization_id), "another", 60)
+    ran: list[int] = []
+    monkeypatch.setattr(services, "execute_investigation", lambda pk: (ran.append(pk), {})[1])
+    tasks.run_investigation(inv.pk)
+    assert ran == [inv.pk]
+    cache.delete(tasks.org_lock_key(inv.repository.organization_id))

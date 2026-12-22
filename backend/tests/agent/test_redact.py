@@ -18,6 +18,12 @@ SECRETS = [
         "JWT",
     ),
     ("xox" + "b-123456789012-1234567890123-" + "AbCdEfGhIjKlMnOpQrStUvWx", "Slack token"),
+    ("glpat-" + "x1" * 10, "GitLab token (audit_2 M2)"),
+    ("AIza" + "Sy" + "a1" * 16 + "b", "Google API key (audit_2 M2)"),
+    ("hf_" + "Ab" * 17, "Hugging Face token (audit_2 M2)"),
+    ("npm_" + "c3" * 18, "npm token (audit_2 M2)"),
+    ("pypi-" + "AgEI" * 15, "PyPI token (audit_2 M2)"),
+    ("sk_" + "live_" + "d4" * 12, "Stripe secret key (audit_2 M2)"),
 ]
 
 

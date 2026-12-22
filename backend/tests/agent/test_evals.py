@@ -136,6 +136,7 @@ def test_harness_with_inline_sandbox_scores_validated_fixes(
                 exit_code=0 if ok else 1,
                 output="",
                 report_status="ok",
+                canary="skipped",
                 test_results=[
                     {
                         "node_id": "tests/test_core.py::test_greeting",

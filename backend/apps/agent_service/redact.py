@@ -11,8 +11,12 @@ REDACTED = "[REDACTED]"
 
 # File names that hold credentials: never shown to the model (audit_1 M1), never patched.
 SECRET_FILE_NAMES = re.compile(
-    r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.npmrc|\.pypirc|"
-    r"credentials(?:\..*)?|\.netrc)$"
+    r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|kdbx)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.npmrc|\.pypirc|"
+    r"credentials(?:\..*)?|\.netrc|"
+    # audit_2 M2: more credential files (Python files are never matched, so code stays visible)
+    r"(?!.*\.py$)(?:.*[_.-])?(?:creds?|credentials|secrets?)(?:[_.-].*)?|"
+    r".*service[_-]?account.*\.json|.*\.tfstate(?:\..*)?|\.htpasswd)$",
+    re.IGNORECASE,
 )
 
 
@@ -31,6 +35,13 @@ _TOKEN_PATTERNS = [
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bnvapi-[A-Za-z0-9_-]{20,}"),
+    # audit_2 M2: GitLab, Google API, Hugging Face, npm, PyPI and Stripe secret keys
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bhf_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
+    re.compile(r"\bpypi-[A-Za-z0-9_-]{50,}"),
+    re.compile(r"\b[sr]k_live_[A-Za-z0-9]{20,}"),
 ]
 
 # Credentials embedded in URLs: scheme://user:pass@host
@@ -91,3 +102,41 @@ def redact_code(text: str) -> str:
         lambda m: f"{m.group('key')}{m.group('sep')}{m.group('quote')}{REDACTED}{m.group('quote')}",
         text,
     )
+
+
+# audit_2 M2: only source code gets the code-aware redaction. Configuration and data files
+# (YAML, INI, TOML, JSON, .env, shell scripts, files without an extension...) hold secrets as
+# plain ``key: value`` / ``KEY=value``, so they get the full ``redact``.
+CODE_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".pyi",
+        ".pyx",
+        ".pxd",
+        ".ipynb",
+        ".js",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".go",
+        ".rs",
+        ".java",
+        ".kt",
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".rb",
+        ".php",
+        ".cs",
+        ".swift",
+    }
+)
+
+
+def redact_file(name: str, text: str) -> str:
+    """Redact a file's content (or lines from it) by its type."""
+    dot = name.rfind(".")
+    suffix = name[dot:].lower() if dot > 0 else ""
+    return redact_code(text) if suffix in CODE_SUFFIXES else redact(text)

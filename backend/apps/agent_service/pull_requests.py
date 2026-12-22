@@ -52,10 +52,16 @@ def branch_name(investigation: Investigation) -> str:
     return base if investigation.run_number <= 1 else f"{base}-r{investigation.run_number}"
 
 
-def title(investigation: Investigation) -> str:
+def title(investigation: Investigation, fix: ProposedFix | None = None) -> str:
     what = _safe(investigation.error_type) or "CI failure"
     where = _safe(investigation.workflow_name) or "CI"
-    return f"BuildFix: fix {what} in {where}"[:200]
+    # audit_2 M1 (a): every fixed target only reached its skip; nothing was seen to pass.
+    note = (
+        " (tests skipped, not verified)"
+        if fix is not None and (fix.validation_report or {}).get("targets_only_skipped")
+        else ""
+    )
+    return f"BuildFix: fix {what} in {where}"[: 200 - len(note)] + note
 
 
 def _fenced(text: str, lang: str = "") -> str:
@@ -143,6 +149,12 @@ def validation_sections(fix: ProposedFix) -> list[str]:
         parts.append(basis)
     if fix.validation_status == ValidationStatus.PASSED:
         parts.append("The whole check passes with the fix.")
+    if report.get("targets_only_skipped"):  # audit_2 M1 (a)
+        parts.append(
+            "**Not verified.** No target test was seen to pass: every one ends skipped by the "
+            "project's own conditions with the fix. Treat this fix as unverified and check each "
+            "skip reason."
+        )
     parts += [
         _test_list("Target failures fixed", fixed, "Failed without the fix and pass with it:"),
         _test_list("Pre-existing failures remaining", remaining, REMAINING_NOTE),
@@ -376,7 +388,7 @@ def open_pull_request(
             workflows=workflows,
         )
         message = (
-            f"{title(investigation)}\n\n"
+            f"{title(investigation, fix)}\n\n"
             f"Validated in a sandbox by BuildFix AI for workflow run "
             f"{investigation.workflow_run_id}. Review before merging."
         )
@@ -402,7 +414,7 @@ def open_pull_request(
         pr = github.find_open_pull(installation_id, full_name, branch) or github.create_pull(
             installation_id,
             full_name,
-            title=title(investigation),
+            title=title(investigation, fix),
             head=branch,
             base=base_branch,
             body=body,

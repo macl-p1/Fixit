@@ -147,6 +147,17 @@ class SandboxResult:
     duration_ms: int = 0
     error: str = ""
     install_commands: list[list[str]] = field(default_factory=list)
+    # BuildFix's control test (audit_2 H1): "skipped" (xfailed) in an honest pytest run; "" when
+    # it didn't run or the report was unusable.
+    canary: str = ""
+
+
+def canary_outcome(outcomes: list[str]) -> str:
+    """One outcome for the control test: "skipped" only if every copy was (pytest-xdist runs
+    one per worker); otherwise the first other outcome; "" if it didn't run."""
+    if not outcomes:
+        return ""
+    return next((o for o in outcomes if o != "skipped"), "skipped")
 
 
 def container_options(
@@ -366,6 +377,7 @@ class DockerExecutor:
                 result.junit = report.summary
                 result.report_status = report.status
                 result.test_results = report.tests if report.status == ReportStatus.OK else None
+                result.canary = canary_outcome(report.canary)
                 if job.known_failures is not None and not result.timed_out and code in (0, 1):
                     result.rerun = self._rerun_new_failures(
                         container,

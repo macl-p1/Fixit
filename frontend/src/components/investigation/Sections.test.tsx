@@ -141,6 +141,23 @@ describe("TestDiff", () => {
     expect(screen.getByText("tests/test_release.py::T::test_backend")).toBeInTheDocument();
   });
 
+  it("says a fix whose targets only skip is not verified (audit_2 M1)", () => {
+    render(
+      <TestDiff
+        status="passed_with_preexisting_failures"
+        report={{
+          policy_version: 2,
+          targets_fixed: ["tests/a.py::t"],
+          skipped_in_targets: ["tests/a.py::t"],
+          targets_only_skipped: true,
+        }}
+      />,
+    );
+    expect(screen.getByText("Accepted · targets skipped, not verified")).toBeInTheDocument();
+    expect(screen.queryByText("Passed · pre-existing failures remain")).not.toBeInTheDocument();
+    expect(screen.getByText(/No target test was seen to pass/)).toBeInTheDocument();
+  });
+
   it("warns when the fix changes the failing test itself", () => {
     render(
       <TestDiff

@@ -30,6 +30,7 @@ OUTCOMES = {"passed", "failed", "error", "skipped"}
 FAILURE_KINDS = {"call", "setup", "teardown", "error", "collection"}
 REPORT_STATUSES = {""} | {s.value for s in ReportStatus}
 RERUN_STATUSES = {s.value for s in ReportStatus} | {"skipped"}
+CANARY_OUTCOMES = {"", "passed", "failed", "error", "skipped"}
 JUNIT_KEYS = {"tests", "failures", "errors", "skipped"}
 RESULT_KEYS = {
     "phase",
@@ -208,7 +209,9 @@ def _rerun(value: Any) -> dict[str, Any] | None:
 
 def parse_result(value: Any) -> SandboxResult:
     """A SandboxResult from a posted result, or InvalidResult."""
-    data = _obj(value, "result", RESULT_KEYS, RESULT_KEYS)
+    # "canary" is optional so a runner from before audit_2 H1 is still understood; its pytest
+    # results then count as inconclusive (no control test).
+    data = _obj(value, "result", RESULT_KEYS, RESULT_KEYS | {"canary"})
     report_status = _choice(data["report_status"], "report_status", REPORT_STATUSES)
     tests = data["test_results"]
     test_results = None if tests is None else _tests(tests, "test_results", MAX_TESTS)
@@ -227,4 +230,5 @@ def parse_result(value: Any) -> SandboxResult:
         rerun=_rerun(data["rerun"]),
         duration_ms=int(_int(data["duration_ms"], "duration_ms", 0, INT32) or 0),
         error=redact(_str(data["error"], "error", MAX_ERROR)),
+        canary=_choice(data.get("canary", ""), "canary", CANARY_OUTCOMES),
     )

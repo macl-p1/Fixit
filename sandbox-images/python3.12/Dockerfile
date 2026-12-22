@@ -9,6 +9,8 @@ RUN pip install --no-cache-dir pytest==8.3.3 ruff==0.8.4 flake8==7.1.1 mypy==1.1
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin sandbox \
     && mkdir -p /work /deps \
     && chown sandbox:sandbox /work /deps
+# BuildFix's control test (audit_2 H1), loaded with -p buildfix_canary in every pytest run.
+COPY buildfix_canary.py /usr/local/lib/python3.12/site-packages/buildfix_canary.py
 
 # Flatten into a fresh image so no environment variables are inherited from the base image
 # (it sets GPG_KEY, PYTHON_SHA256, ...). The environment below is the whole environment.

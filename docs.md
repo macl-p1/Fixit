@@ -1045,3 +1045,27 @@ The owner chose a safer rule. A claimed target that **failed** in the baseline a
 - patch rules already refuse added skip markers.
 
 It's recorded in `skipped_in_targets` and listed in the PR and on the dashboard as "Skipped by the project itself". `evaluate()` now also receives the patch text. The two old tests that rejected any skipped target became refusal tests for a deleting and a renaming patch, plus the accepted case and the guardrail cases.
+
+## Security audit 2 and remediation (2026-12-22)
+
+[audit_2.md](audit_2.md) covers everything since audit 1, and re-checks audit 1's fixes (all still hold). It found 2 high, 2 medium, 5 low and 3 info findings. All were fixed test-first, except L5, a GitHub App setting only the owner can change, and I3, left as is.
+
+- **H1, control test.**
+  - `sandbox-images/python3.12/buildfix_canary.py` (copied into the image) is loaded in every pytest run (`-p buildfix_canary` in `commands._JUNIT_OPTIONS`). It adds one strict-xfail test, first in the run.
+  - `junit.parse_report` takes it out (`Report.canary`), and it travels as `SandboxResult.canary` / the posted `canary` (optional, checked against fixed values) to `SandboxRun.canary` (migration `sandbox_service.0006`).
+  - `evaluate()` calls the patched run `inconclusive` unless the canary is `skipped`.
+  - Patch rules also refuse lines that touch pytest's or unittest's internals, `sys.modules`, `atexit`, `junit` or `buildfix_canary`. New real-container test: `test_the_control_test_catches_a_monkeypatched_pytest`.
+- **H2:** `get_workflow_run` fails closed on a missing head repository (a deleted fork), and `_check_run` refuses the run if either actor is the bot (`WorkflowRun.actor_logins`).
+- **M1, option (a):** `targets_only_skipped`: skip-only fixes are `passed_with_preexisting_failures`, the PR title ends "(tests skipped, not verified)", and the PR body and dashboard say "not verified".
+- **M2:** `redact.redact_file(name, text)` (full redaction for config and data files, code-aware only for source code), more hidden secret files, and the token shapes `glpat-`, `AIza`, `hf_`, `npm_`, `pypi-` and `sk_live_`.
+- **L1:** one agent task per organization (`BUILDFIX_ONE_AGENT_RUN_PER_ORG`, default on). The others are re-queued every 60 s.
+- **L2:** parallel tool calls beyond a step's budget aren't run.
+- **L3:** non-UTF-8 edits are feedback, and an empty `choices` list is an `LLMError`.
+- **L4:** `transition()` compares `run_number`, and the startup check `buildfix.E001` requires `STUCK_INVESTIGATION_MINUTES` to outlast the agent's hard time limit.
+- **I1:** JUnit reports must be UTF-8.
+- **I2:** the key card warns in bold for `:free` models.
+- **New:**
+  - the setting `BUILDFIX_ONE_AGENT_RUN_PER_ORG`;
+  - `apps/agent_service/checks.py`;
+  - migration `sandbox_service.0006_sandboxrun_canary`;
+  - the sandbox image now ships `buildfix_canary.py`. Rebuild it with `make sandbox-image`; on the sandbox host, rebuild the image as part of the deploy.

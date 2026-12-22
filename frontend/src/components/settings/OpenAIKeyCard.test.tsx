@@ -140,6 +140,15 @@ describe("OpenAIKeyCard", () => {
     expect(remove.mutate).toHaveBeenCalledWith(1, expect.anything());
   });
 
+  it("says plainly that free models may keep and train on your code (audit_2 I2)", () => {
+    render(<OpenAIKeyCard user={user("owner")} />);
+    fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));
+    expect(screen.getByText(/Free models \(:free\) may log your prompts/)).toBeInTheDocument();
+    const model = screen.getByLabelText("OpenRouter model") as HTMLInputElement;
+    fireEvent.change(model, { target: { value: "z-ai/glm-5.3" } });
+    expect(screen.queryByText(/Free models \(:free\) may log your prompts/)).not.toBeInTheDocument();
+  });
+
   it("lets you choose OpenRouter with a model, and sends both", () => {
     render(<OpenAIKeyCard user={user("owner")} />);
     fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));

@@ -219,6 +219,15 @@ export function OpenAIKeyCard({ user }: { user: Schemas["User"] }) {
                 Runs paid by this key send your repository&apos;s code and CI logs to {providerName}
                 {openrouter ? " and the model provider it routes to" : ""}. Check {providerName}&apos;s data and privacy
                 terms, especially for free tiers.
+                {model.trim().endsWith(":free") ? (
+                  <>
+                    {" "}
+                    <b>
+                      Free models (:free) may log your prompts, which include your code, and their
+                      providers may use them for training.
+                    </b>
+                  </>
+                ) : null}
               </div>
             </div>
           </>

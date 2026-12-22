@@ -13,7 +13,8 @@ DEFAULT_CHECK = ["python", "-m", "pytest", "-q"]
 JUNIT_PATH = "/tmp/junit.xml"  # noqa: S108 - inside the sandbox container's private tmpfs
 RERUN_JUNIT_PATH = "/tmp/junit-rerun.xml"  # noqa: S108 - same private tmpfs
 # xunit1 adds each test's ``file``, which is needed to rebuild exact pytest node IDs.
-_JUNIT_OPTIONS = ("-p", "no:cacheprovider", "-o", "junit_family=xunit1")
+# buildfix_canary (in the sandbox image) adds BuildFix's control test to the run (audit_2 H1).
+_JUNIT_OPTIONS = ("-p", "no:cacheprovider", "-p", "buildfix_canary", "-o", "junit_family=xunit1")
 _RERUN_PREFIX = ["python", "-P", "-m", "pytest", "-q"]
 _NODE_ID = re.compile(r"^(?:[\w.-]+/)*[\w.-]+\.py(?:::[^\x00-\x1f\x7f]+)?$")
 MAX_NODE_ID_CHARS = 500

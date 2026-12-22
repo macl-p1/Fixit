@@ -84,6 +84,7 @@ def _save(run: SandboxRun, result: SandboxResult) -> None:
     run.junit = result.junit
     run.report_status = result.report_status
     run.test_results = result.test_results
+    run.canary = result.canary
     run.rerun_results = result.rerun
     run.error = redact(result.error)
     run.duration_ms = result.duration_ms

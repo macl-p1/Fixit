@@ -70,3 +70,14 @@ def test_unusable_edits_say_why(ws: Workspace, edit: FileEdit, message: str) -> 
 def test_no_edits_is_an_error(ws: Workspace) -> None:
     with pytest.raises(EditError, match="no edits"):
         edits_to_patch(ws, [])
+
+
+def test_an_edit_to_a_file_that_is_not_utf8_is_feedback_not_a_crash(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """audit_2 L3: a binary or Latin-1 file gives the model a clear message."""
+    from apps.agent_service.edits import EditError, edits_to_patch
+    from apps.agent_service.schemas import FileEdit
+    from apps.agent_service.workspace import Workspace
+
+    (tmp_path / "data.bin").write_bytes(b"\xff\xfe\x00 caf\xe9")
+    with pytest.raises(EditError, match="not a UTF-8 text file"):
+        edits_to_patch(Workspace(tmp_path), [FileEdit(path="data.bin", find="caf", replace="x")])

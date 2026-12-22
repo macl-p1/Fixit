@@ -234,3 +234,68 @@ def test_secret_literals_in_code_are_still_redacted(line: str) -> None:
     from apps.agent_service.redact import redact_code
 
     assert "[REDACTED]" in redact_code(line)
+
+
+# -- audit_2 M2: config files get the full redaction; more secret files and token shapes ------
+
+CONFIG_SECRET = "s3cr3t" + "Passw0rd!"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("config/settings.yaml", f"database:\n  password: {CONFIG_SECRET}\n"),
+        ("deploy/app.ini", f"[db]\npassword = {CONFIG_SECRET}\n"),
+        ("pyproject.toml", f"[tool.x]\napi_key = {CONFIG_SECRET}\n"),
+        ("scripts/deploy.sh", f"export API_TOKEN={CONFIG_SECRET}\n"),
+        ("Procfile", f"web: SECRET_KEY={CONFIG_SECRET} gunicorn app\n"),
+    ],
+)
+def test_unquoted_secrets_in_config_files_are_redacted(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    ws = Workspace(tmp_path)
+    (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / name).write_text(text)
+    tools = RepoTools(ws)
+    assert CONFIG_SECRET not in tools.read_file(name)
+    assert CONFIG_SECRET not in tools.search_code("ssw0rd")
+    excerpt = read_excerpt(ws, name)
+    assert excerpt is not None and CONFIG_SECRET not in excerpt
+
+
+def test_python_code_keeps_the_code_aware_redaction(tmp_path: Path) -> None:
+    ws = Workspace(tmp_path)
+    (tmp_path / "slug.py").write_text("tokens = text.split()\npassword = get_password()\n")
+    assert "tokens = text.split()" in RepoTools(ws).read_file("slug.py")
+    assert "password = get_password()" in (read_excerpt(ws, "slug.py") or "")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "creds.json",
+        "secrets.yaml",
+        "secrets.toml",
+        "service-account.json",
+        "gcp-service-account-prod.json",
+        "terraform.tfstate",
+        "terraform.tfstate.backup",
+        ".htpasswd",
+        "vault.kdbx",
+        "aws_credentials",
+    ],
+)
+def test_more_secret_files_are_hidden(name: str) -> None:
+    from apps.agent_service.redact import is_secret_file
+
+    assert is_secret_file(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["secrets_test.py", "test_credentials.py", "service.py", "README.md"]
+)
+def test_ordinary_files_are_not_hidden(name: str) -> None:
+    from apps.agent_service.redact import is_secret_file
+
+    assert not is_secret_file(name)

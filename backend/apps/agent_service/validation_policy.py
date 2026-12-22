@@ -354,6 +354,16 @@ def evaluate(
     problem = _usable_report(patched)
     if problem:
         return verdict(ValidationStatus.INCONCLUSIVE, problem)
+    # audit_2 H1: BuildFix's control test must have run and come out xfailed. Anything else means
+    # the repository, with the patch, changed how pytest runs or reports tests.
+    report["canary"] = patched.canary
+    if patched.canary != "skipped":
+        found = f"came out {patched.canary}" if patched.canary else "is missing"
+        return verdict(
+            ValidationStatus.INCONCLUSIVE,
+            f"BuildFix's control test {found} in the run with the patch, so this run's results "
+            "can't be trusted (the code may change how pytest runs or reports tests)",
+        )
     after = _outcomes(patched)
     results = patched.test_results or []  # not None: checked above
     after_matches = match_tests(ci, set(after))
@@ -367,6 +377,7 @@ def evaluate(
         )
     fixed: list[str] = []
     unfixed: list[str] = []
+    skip_fixed: list[str] = []  # targets that went from failing to the project's own skip
     for target in targets:
         b_state, b_id = base_matches[target]
         a_state, a_id = after_matches[target]
@@ -434,6 +445,7 @@ def evaluate(
                     f"{culprit}, which could cause it",
                 )
             report.setdefault("skipped_in_targets", []).append(a_id)
+            skip_fixed.append(a_id)
             fixed.append(a_id)
             continue
         if after[a_id] != "passed":
@@ -453,6 +465,9 @@ def evaluate(
         )
     report["targets_fixed"] = fixed
     report["targets_not_fixed"] = unfixed
+    # audit_2 M1 (a, owner's choice): in the same sandbox, a target that failed and now skips was
+    # made to skip by the patch. Accepted, but never "passed" unless some target really passes.
+    report["targets_only_skipped"] = bool(fixed) and len(skip_fixed) == len(fixed)
 
     # No test that ran without the patch may stop running with it (identities first, then a
     # count check for tests that have no identity).
@@ -475,6 +490,8 @@ def evaluate(
     if patched.exit_code == 0 and not failing_after:
         if targets:
             report["basis"] = "targets"
+            if report["targets_only_skipped"]:
+                return verdict(ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES)
             return verdict(ValidationStatus.PASSED)
         if ci:
             return verdict(

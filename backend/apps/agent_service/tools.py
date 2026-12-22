@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .llm.base import Tool
-from .redact import is_secret_file, redact_code
+from .redact import is_secret_file, redact_code, redact_file
 from .workspace import Workspace, WorkspaceError
 
 SKIP_DIRS = {
@@ -132,7 +132,9 @@ class RepoTools:
         lines = target.read_text(errors="replace").splitlines()
         start = max(1, start_line)
         end = min(len(lines), end_line or len(lines))
-        body = "\n".join(f"{n}: {lines[n - 1]}" for n in range(start, end + 1))
+        body = "\n".join(
+            f"{n}: {redact_file(target.name, lines[n - 1])}" for n in range(start, end + 1)
+        )
         return self._cap(f"{path} (lines {start}-{end} of {len(lines)})\n{body}")
 
     def search_code(self, pattern: str, path: str = ".", max_hits: int = 50) -> str:
@@ -152,7 +154,8 @@ class RepoTools:
                 continue
             for number, line in enumerate(text.splitlines(), start=1):
                 if pattern in line:
-                    hits.append(f"{self._rel(file)}:{number}: {line.strip()[:200]}")
+                    shown = redact_file(file.name, line.strip())[:200]
+                    hits.append(f"{self._rel(file)}:{number}: {shown}")
                     if len(hits) >= max_hits:
                         return self._cap("\n".join(hits) + "\n… more matches truncated")
         return self._cap("\n".join(hits)) if hits else "No matches."

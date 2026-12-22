@@ -24,6 +24,34 @@ def lock_key(investigation_id: int) -> str:
     return f"agent:investigation:{investigation_id}:lock"
 
 
+def org_lock_key(organization_id: int) -> str:
+    return f"agent:organization:{organization_id}:lock"
+
+
+ORG_BUSY_RETRY_SECONDS = 60
+
+
+def _take_org_slot(investigation_id: int) -> tuple[str | None, bool]:
+    """audit_2 L1: at most one agent task per organization at a time, so one organization's
+    slow or rate-limited runs can't hold every agent worker. Returns (key, acquired)."""
+    from apps.investigations.models import Investigation
+
+    if not settings.BUILDFIX_ONE_AGENT_RUN_PER_ORG:
+        return None, True
+    org_id = (
+        Investigation.objects.filter(pk=investigation_id)
+        .values_list("repository__organization_id", flat=True)
+        .first()
+    )
+    if org_id is None:
+        return None, True
+    key = org_lock_key(org_id)
+    me = str(investigation_id)
+    if cache.add(key, me, timeout=_HARD_LIMIT + 60) or cache.get(key) == me:
+        return key, True
+    return key, False
+
+
 @shared_task(
     name="agent.run_investigation",
     acks_late=True,
@@ -36,6 +64,11 @@ def run_investigation(investigation_id: int) -> dict[str, Any]:
     key = lock_key(investigation_id)
     if not cache.add(key, "running", timeout=_HARD_LIMIT + 60):
         return {"skipped": True, "reason": "already running"}
+    org_key, got_slot = _take_org_slot(investigation_id)
+    if not got_slot:
+        cache.delete(key)
+        run_investigation.apply_async((investigation_id,), countdown=ORG_BUSY_RETRY_SECONDS)
+        return {"skipped": True, "reason": "organization busy"}
     try:
         return services.execute_investigation(investigation_id)
     except SoftTimeLimitExceeded:
@@ -43,6 +76,8 @@ def run_investigation(investigation_id: int) -> dict[str, Any]:
         return {"status": "failed"}
     finally:
         cache.delete(key)
+        if org_key is not None and cache.get(org_key) == str(investigation_id):
+            cache.delete(org_key)
 
 
 @shared_task(

@@ -390,3 +390,25 @@ def test_openai_clients_do_not_wait() -> None:
     with pytest.raises(LLMError, match="OpenAI API error 429"):
         client.structured(system="S", user="U", schema=Answer, effort="low")
     assert slept == []
+
+
+def test_parallel_calls_beyond_the_budget_are_not_run() -> None:
+    """audit_2 L2: one turn with more calls than the budget runs only what's left."""
+    seen: list[str] = []
+    tool = Tool(
+        "t",
+        "d",
+        {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        lambda a: (seen.append("x"), "ok")[1],
+    )
+    calls = [_function_call("t", {}, f"c{i}") for i in range(4)]
+    client, sent = make_client([_response(calls), _response([_message(ANSWER)])])
+    result = client.structured(
+        system="S", user="U", schema=Answer, effort="low", tools=[tool], max_tool_calls=2
+    )
+    assert len(seen) == 2
+    assert len(result.tool_calls) == 2
+    outputs = [i["output"] for i in sent[1]["input"] if i.get("type") == "function_call_output"]
+    assert outputs[:2] == ["ok", "ok"]
+    assert all("tool budget" in o for o in outputs[2:]) and len(outputs) == 4
+    assert sent[1]["tool_choice"] == "none"

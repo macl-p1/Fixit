@@ -446,3 +446,26 @@ def test_malformed_json_is_400(tmp_path: Path) -> None:
     resp = client.post(RESULT, data='{"run_id": 1, "lease": ', content_type="application/json")
     assert resp.status_code == 400
     assert SandboxRun.objects.get(pk=run.pk).status == RunStatus.RUNNING
+
+
+class TestCanary:
+    """audit_2 H1: the canary outcome is stored on its own field, strictly checked."""
+
+    def test_canary_outcome_is_saved(self, tmp_path: Path, resumed: list[int]) -> None:
+        run, client, lease = claimed(tmp_path)
+        assert post(client, run.pk, lease, payload(canary="skipped")).status_code == 200
+        run.refresh_from_db()
+        assert run.canary == "skipped"
+
+    def test_missing_canary_is_saved_as_unknown(self, tmp_path: Path, resumed: list[int]) -> None:
+        run, client, lease = claimed(tmp_path)
+        data = payload()
+        data.pop("canary", None)
+        assert post(client, run.pk, lease, data).status_code == 200
+        run.refresh_from_db()
+        assert run.canary == ""
+
+    @pytest.mark.parametrize("bad", ["passed!", 3, None, "x" * 50])
+    def test_odd_canary_values_are_refused(self, tmp_path: Path, bad: Any) -> None:
+        run, client, lease = claimed(tmp_path)
+        assert post(client, run.pk, lease, payload(canary=bad)).status_code == 400

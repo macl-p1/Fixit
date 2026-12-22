@@ -34,6 +34,7 @@ export type ValidationReport = {
   skipped_in_targets?: string[];
   target_tests_changed?: string[];
   targets_not_fixed?: string[];
+  targets_only_skipped?: boolean;
   inconclusive_reason?: string;
 };
 
@@ -74,6 +75,7 @@ export function readReport(value: unknown): Required<Omit<ValidationReport, "pol
     potentially_flaky: strings(r.potentially_flaky),
     ci_not_reproduced: notReproduced,
     inconclusive_reason: typeof r.inconclusive_reason === "string" ? r.inconclusive_reason : "",
+    targets_only_skipped: r.targets_only_skipped === true,
   };
 }
 

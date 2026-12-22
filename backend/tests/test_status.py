@@ -129,3 +129,25 @@ def test_stale_in_memory_status_is_refused() -> None:
     inv.refresh_from_db()
     assert inv.status == S.FAILED and inv.status_reason == "first"
     assert StatusChange.objects.filter(investigation=inv).count() == 1
+
+
+@pytest.mark.django_db
+def test_a_worker_from_an_earlier_run_cannot_move_the_new_run() -> None:
+    """audit_2 L4: the compare-and-swap includes the run number, not just the status."""
+    inv = InvestigationFactory(status=S.ANALYZING)
+    stale = Investigation.objects.get(pk=inv.pk)  # the old worker's copy
+    Investigation.objects.filter(pk=inv.pk).update(run_number=inv.run_number + 1)
+    with pytest.raises(StaleStatus):
+        transition(stale, S.GENERATING_PATCH)
+
+
+def test_the_stuck_threshold_must_outlast_the_agent_hard_limit() -> None:
+    """audit_2 L4: the reaper may only fail (and auto-retry) a run once its worker is gone."""
+    from django.test import override_settings
+
+    from apps.agent_service.checks import check_stuck_threshold
+
+    with override_settings(STUCK_INVESTIGATION_MINUTES=5, AGENT_TIMEOUT_SECONDS=600):
+        assert [e.id for e in check_stuck_threshold(None)] == ["buildfix.E001"]
+    with override_settings(STUCK_INVESTIGATION_MINUTES=30, AGENT_TIMEOUT_SECONDS=600):
+        assert check_stuck_threshold(None) == []

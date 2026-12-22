@@ -14,7 +14,7 @@ from apps.investigations.status import transition
 
 from ..llm.base import LLMClient, LLMResult, TokenUsage
 from ..prompts import render
-from ..redact import is_secret_file, redact_code
+from ..redact import is_secret_file, redact_file
 from ..state import AgentState
 from ..workspace import Workspace
 
@@ -146,7 +146,7 @@ def read_excerpt(workspace: Workspace, path: str, max_chars: int = MAX_FILE_CHAR
     if not target.is_file() or is_secret_file(target.name):
         return None
     try:
-        text = redact_code(target.read_text())  # audit_1 M1
+        text = redact_file(target.name, target.read_text())  # audit_1 M1, audit_2 M2
     except (UnicodeDecodeError, OSError):
         return None
     if len(text) > max_chars:

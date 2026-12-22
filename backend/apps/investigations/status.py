@@ -68,7 +68,10 @@ def transition(investigation: Investigation, new_status: S, *, reason: str = "")
         fields["retry_count"] = investigation.retry_count + 1
 
     updated = Investigation.objects.filter(
-        pk=investigation.pk, status=src, retry_count=investigation.retry_count
+        pk=investigation.pk,
+        status=src,
+        retry_count=investigation.retry_count,
+        run_number=investigation.run_number,  # audit_2 L4: a worker from an earlier run
     ).update(**fields)
     if updated != 1:
         raise StaleStatus(f"investigation {investigation.pk} is no longer {src}")

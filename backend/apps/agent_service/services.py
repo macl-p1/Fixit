@@ -42,7 +42,7 @@ def _check_run(run: WorkflowRun) -> None:
         raise InvestigationRejected("Runs from forks are not investigated.")
     if run.head_branch.startswith(BOT_BRANCH_PREFIX):
         raise InvestigationRejected("Runs on BuildFix's own branches are not investigated.")
-    if is_bot_login(run.actor_login):
+    if any(is_bot_login(login) for login in (run.actor_login, *run.actor_logins)):
         raise InvestigationRejected("Runs triggered by BuildFix itself are not investigated.")
 
 

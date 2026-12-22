@@ -33,6 +33,7 @@ RESULT_FIELDS = (
     "error",
     "duration_ms",
     "finished_at",
+    "canary",
 )
 
 
@@ -91,6 +92,10 @@ class SandboxRun(models.Model):
     # which never counts as "no failures".
     report_status = models.CharField(max_length=12, blank=True, default="")
     test_results = models.JSONField(null=True, blank=True)
+    # BuildFix's control test in this run (audit_2 H1): "skipped" (xfailed) when pytest ran
+    # honestly, "passed"/"failed"/"error" when the repository changed how tests run or report,
+    # "" when it didn't run.
+    canary = models.CharField(max_length=10, blank=True, default="")
     rerun_results = models.JSONField(null=True, blank=True)  # isolated re-run of new failures
     error = models.TextField(blank=True)
     image = models.CharField(max_length=200, blank=True)

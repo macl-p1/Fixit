@@ -52,7 +52,7 @@ def result(exit_code: int, results: list[dict[str, Any]], **extra: Any) -> Sandb
         report_status="ok",
         test_results=results,
         duration_ms=900,
-        **extra,
+        **{"canary": "skipped", **extra},  # an honest run (audit_2 H1)
     )
 
 

@@ -52,7 +52,12 @@ def edits_to_patch(workspace: Workspace, edits: Sequence[FileEdit]) -> str:
         if path not in current:
             if target.is_symlink() or (target.exists() and not target.is_file()):
                 raise EditError(f"{path} is not a regular file")
-            text = target.read_text(encoding="utf-8") if target.is_file() else None
+            try:
+                text = target.read_text(encoding="utf-8") if target.is_file() else None
+            except UnicodeDecodeError:  # audit_2 L3: feedback for the model, not a crash
+                raise EditError(
+                    f"{path} is not a UTF-8 text file; BuildFix can't edit it"
+                ) from None
             originals[path] = current[path] = text
         current[path] = _apply(path, current[path], edit)
     parts: list[str] = []

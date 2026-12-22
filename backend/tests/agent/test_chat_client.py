@@ -192,3 +192,37 @@ def test_rate_limits_are_waited_out_within_the_budget() -> None:
     )
     assert client.structured(system="S", user="U", schema=Answer, effort="low").value
     assert slept == [15, 30]
+
+
+def test_parallel_calls_beyond_the_budget_are_not_run() -> None:
+    """audit_2 L2: one turn with more calls than the budget runs only what's left."""
+    seen: list[dict[str, Any]] = []
+    tool = Tool(
+        name="read_file",
+        description="Read a file",
+        parameters={"type": "object", "properties": {"path": {"type": "string"}}},
+        handler=lambda args: (seen.append(args), "ok")[1],
+    )
+    calls = [_call("read_file", {"path": f"{i}.py"}, f"c{i}") for i in range(4)]
+    client, sent, _ = make_client(
+        [
+            _completion(None, tool_calls=calls, finish_reason="tool_calls"),
+            _completion(json.dumps(ANSWER)),
+        ]
+    )
+    result = client.structured(
+        system="S", user="U", schema=Answer, effort="low", tools=[tool], max_tool_calls=2
+    )
+    assert len(seen) == 2 and len(result.tool_calls) == 2
+    tool_msgs = [m for m in sent[1]["body"]["messages"] if m["role"] == "tool"]
+    assert len(tool_msgs) == 4  # every call gets an answer, as the API requires
+    assert all("tool budget" in m["content"] for m in tool_msgs[2:])
+
+
+def test_a_reply_with_no_choices_is_an_llm_error() -> None:
+    """audit_2 L3: some providers answer errors with an empty choices list."""
+    empty = _completion(json.dumps(ANSWER))
+    empty["choices"] = []
+    client, _, _ = make_client([empty])
+    with pytest.raises(LLMError, match="no choices"):
+        client.structured(system="S", user="U", schema=Answer, effort="low")

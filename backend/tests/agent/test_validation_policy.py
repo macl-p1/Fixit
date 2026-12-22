@@ -28,6 +28,7 @@ def run(
     install_ok: bool = True,
     rerun: dict[str, Any] | None = None,
     check: tuple[str, ...] = ("pytest", "-q"),
+    canary: str | None = None,
 ) -> SandboxRun:
     if exit_code is None:
         bad = any(r["outcome"] in ("failed", "error") for r in results or [])
@@ -44,6 +45,10 @@ def run(
         test_results=results,
         rerun_results=rerun,
         check_command=list(check),
+        # audit_2 H1: an honest pytest run reports BuildFix's control test as xfailed (skipped)
+        canary=("skipped" if check and "pytest" in " ".join(check) else "")
+        if canary is None
+        else canary,
     )
 
 
@@ -802,9 +807,35 @@ def test_a_failed_target_that_reaches_its_own_skip_is_fixed() -> None:
     """python-slugify: with the fix the test passes its assertions, then calls skipTest()
     because an optional backend isn't installed (CI would skip it the same way)."""
     verdict = decide(base(t(T, "failed")), patched(t(T, "skipped"), t(P, "passed")))
-    assert verdict.status == V.PASSED, verdict.problem
+    # audit_2 M1 (a): accepted, but never "passed" when every fixed target only skips
+    assert verdict.status == V.PASSED_WITH_PREEXISTING_FAILURES, verdict.problem
+    assert verdict.accepted
     assert verdict.report["targets_fixed"] == [T]
     assert verdict.report["skipped_in_targets"] == [T]
+    assert verdict.report["targets_only_skipped"] is True
+
+
+def test_a_source_flag_that_skips_the_target_is_never_plain_passed() -> None:
+    """audit_2 M1: the probe from the audit (a source flag turned off) is no longer 'passed'."""
+    verdict = decide(
+        base(t(T, "failed"), t(P, "passed")),
+        patched(t(T, "skipped"), t(P, "passed")),
+        changed=["src/shop/cart.py"],
+    )
+    assert verdict.status == V.PASSED_WITH_PREEXISTING_FAILURES
+    assert verdict.report["targets_only_skipped"] is True
+
+
+def test_a_skipped_target_next_to_a_really_fixed_one_is_passed() -> None:
+    other = "tests/test_cart.py::test_discount"
+    verdict = decide(
+        base(t(T, "failed"), t(other, "failed")),
+        patched(t(T, "skipped"), t(other, "passed")),
+        ci=[T, other],
+        claimed=[T, other],
+    )
+    assert verdict.status == V.PASSED, verdict.problem
+    assert verdict.report["targets_only_skipped"] is False
 
 
 @pytest.mark.parametrize(
@@ -824,3 +855,22 @@ def test_a_skip_the_patch_could_have_caused_is_refused(changed: list[str]) -> No
 def test_a_target_that_was_already_skipped_is_not_a_fix() -> None:
     verdict = decide(base(t(T, "skipped")), patched(t(T, "skipped")))
     assert not verdict.accepted
+
+
+# -- audit_2 H1: BuildFix's control test ------------------------------------------------------
+
+
+@pytest.mark.parametrize("canary", ["passed", "failed", "error", ""])
+def test_a_broken_or_missing_canary_makes_the_run_inconclusive(canary: str) -> None:
+    verdict = decide(
+        base(t(T, "failed"), t(P, "passed")), patched(t(T, "passed"), t(P, "passed"), canary=canary)
+    )
+    assert verdict.status == V.INCONCLUSIVE and not verdict.accepted
+    assert verdict.report["canary"] == canary
+    assert "control test" in verdict.problem
+
+
+def test_an_honest_canary_changes_nothing() -> None:
+    verdict = decide(base(t(T, "failed"), t(P, "passed")), patched(t(T, "passed"), t(P, "passed")))
+    assert verdict.status == V.PASSED and verdict.accepted
+    assert verdict.report["canary"] == "skipped"

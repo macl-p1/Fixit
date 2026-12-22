@@ -474,3 +474,34 @@ def test_body_explains_a_whole_check_basis() -> None:
     )
     body = build_body(inv, fix, baseline=None, patched=None)
     assert "CI's log named no failing tests, so there are no target tests" in body
+
+
+def test_pr_title_says_when_targets_were_only_skipped(investigation: Investigation) -> None:
+    """audit_2 M1 (a): a fix whose every target only skips says so in the PR title."""
+    from apps.agent_service.pull_requests import title
+
+    fix = ProposedFixFactory(
+        investigation=investigation,
+        validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+        validation_report={"targets_only_skipped": True, "skipped_in_targets": ["t::x"]},
+    )
+    assert title(investigation, fix).endswith("(tests skipped, not verified)")
+    fix.validation_report = {"targets_only_skipped": False}
+    assert "not verified" not in title(investigation, fix)
+    assert "not verified" not in title(investigation)
+
+
+def test_pr_body_says_a_skip_only_fix_is_not_verified(investigation: Investigation) -> None:
+    fix = ProposedFixFactory(
+        investigation=investigation,
+        validation_status=ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES,
+        validation_report={
+            "policy_version": 2,
+            "basis": "targets",
+            "targets_fixed": ["tests/test_a.py::test_x"],
+            "skipped_in_targets": ["tests/test_a.py::test_x"],
+            "targets_only_skipped": True,
+        },
+    )
+    body = build_body(investigation, fix, baseline=None, patched=None)
+    assert "Not verified" in body and "No target test was seen to pass" in body

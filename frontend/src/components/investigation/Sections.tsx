@@ -102,7 +102,10 @@ function TestList({ title, names, note }: { title: string; names: string[]; note
 export function TestDiff({ status, report }: { status: string; report: unknown }) {
   const r = readReport(report);
   if (!r) return null;
-  const v = VALIDATION[status] ?? VALIDATION.pending!;
+  // audit_2 M1 (a): every fixed target only reached its skip, so nothing was seen to pass.
+  const v = r.targets_only_skipped
+    ? { cls: "bf-badge bf-badge-warning", label: "Accepted · targets skipped, not verified" }
+    : (VALIDATION[status] ?? VALIDATION.pending!);
   return (
     <div style={{ display: "grid", gap: 12, marginTop: 14 }} aria-label="Test results">
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -110,6 +113,11 @@ export function TestDiff({ status, report }: { status: string; report: unknown }
         <span className={v.cls}>{v.label}</span>
       </div>
       {r.inconclusive_reason ? <p className="bf-cap" style={{ margin: 0 }}>{r.inconclusive_reason}</p> : null}
+      {r.targets_only_skipped ? (
+        <p className="bf-cap" style={{ margin: 0 }}>
+          No target test was seen to pass: every one ends skipped by the project&apos;s own conditions with the fix. Treat this fix as unverified and check each skip reason.
+        </p>
+      ) : null}
       <TestList
         title="Fix changes the failing test itself"
         names={r.target_tests_changed}

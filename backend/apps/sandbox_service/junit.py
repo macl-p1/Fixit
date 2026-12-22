@@ -13,7 +13,7 @@ The report comes from repository code, so DTDs and entities are refused before p
 
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Any
@@ -25,6 +25,7 @@ MAX_TESTS = 20_000
 MAX_ID_CHARS = 500
 _DTD = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 _SUMMARY_KEYS = ("tests", "failures", "errors", "skipped")
+_NON_UTF8_DECL = re.compile(rb"encoding\s*=\s*[\"'](?!utf-?8[\"'])", re.IGNORECASE)
 
 
 class ReportStatus(StrEnum):
@@ -41,6 +42,21 @@ class Report:
     summary: dict[str, int] | None = None
     tests: list[dict[str, Any]] | None = None
     detail: str = ""
+    # Outcomes of BuildFix's control test (audit_2 H1), kept out of ``tests``: honest runs give
+    # ["skipped"] (one per pytest-xdist worker); [] when the run didn't include it.
+    canary: list[str] = field(default_factory=list)
+
+
+CANARY_NAME = "test_buildfix_canary_strict_xfail"
+CANARY_FILE = "buildfix_canary.py"
+
+
+def _is_canary(case: ET.Element) -> bool:
+    return (
+        case.get("name") == CANARY_NAME
+        and case.get("classname", "") == ""
+        and str(case.get("file", "")).endswith(CANARY_FILE)
+    )
 
 
 def node_id_for(file: str | None, classname: str, name: str) -> str | None:
@@ -133,6 +149,14 @@ def parse_report(raw: bytes | None, *, truncated: bool = False) -> Report:
         return Report(ReportStatus.MISSING, detail="no JUnit report was written")
     if truncated or len(raw) > MAX_REPORT_BYTES:
         return Report(ReportStatus.INCOMPLETE, detail="the JUnit report was too large to read")
+    # audit_2 I1: only UTF-8 (pytest's own encoding). Any other encoding could hide a DTD from
+    # the byte-level check below.
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return Report(ReportStatus.MALFORMED, detail="the JUnit report is not UTF-8")
+    if b"\x00" in raw or _NON_UTF8_DECL.search(raw[:200]):
+        return Report(ReportStatus.MALFORMED, detail="the JUnit report is not UTF-8")
     if _DTD.search(raw):
         return Report(ReportStatus.MALFORMED, detail="DTD or entity declarations are not allowed")
     try:
@@ -155,8 +179,17 @@ def parse_report(raw: bytes | None, *, truncated: bool = False) -> Report:
         return Report(ReportStatus.INCOMPLETE, summary, detail=f"more than {MAX_TESTS} tests")
 
     tests: list[dict[str, Any]] = []
+    canary: list[str] = []
     seen: set[str] = set()
     for case in cases:
+        if _is_canary(case):
+            outcome, _ = _outcome(case)
+            canary.append(outcome)
+            summary["tests"] -= 1
+            counter = {"failed": "failures", "error": "errors", "skipped": "skipped"}.get(outcome)
+            if counter:
+                summary[counter] -= 1
+            continue
         name = case.get("name")
         if not name:
             return Report(ReportStatus.MALFORMED, detail="a testcase has no name")
@@ -178,4 +211,5 @@ def parse_report(raw: bytes | None, *, truncated: bool = False) -> Report:
             if failure["kind"] == "collection":
                 entry["collection_error"] = True
         tests.append(entry)
-    return Report(ReportStatus.OK, summary, tests)
+    summary = {k: max(v, 0) for k, v in summary.items()}
+    return Report(ReportStatus.OK, summary, tests, canary=canary)

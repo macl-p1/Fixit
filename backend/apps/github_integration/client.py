@@ -89,6 +89,8 @@ class WorkflowRun:
     event: str
     actor_login: str
     is_from_fork: bool
+    # Every actor GitHub reports (actor and triggering_actor), for the bot check (audit_2 H2).
+    actor_logins: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -293,7 +295,14 @@ class GitHubClient:
             conclusion=body.get("conclusion"),
             event=str(body.get("event") or ""),
             actor_login=str(actor.get("login", "")),
-            is_from_fork=head_repo_id is not None and head_repo_id != repo_id,
+            # audit_2 H2: fail closed. GitHub reports no head repository once a fork is deleted,
+            # and the webhook path already treats that as a fork.
+            is_from_fork=head_repo_id is None or head_repo_id != repo_id,
+            actor_logins=tuple(
+                str(a.get("login", ""))
+                for a in (body.get("actor"), body.get("triggering_actor"))
+                if isinstance(a, dict) and a.get("login")
+            ),
         )
 
     def list_recent_failed_runs(

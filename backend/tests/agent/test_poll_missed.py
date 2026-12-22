@@ -85,3 +85,11 @@ def test_a_github_error_on_one_repository_does_not_stop_the_others(
 @override_settings(BUILDFIX_POLL_MISSED_RUNS=False)
 def test_the_task_can_be_turned_off(repo: Any, queued: list[int]) -> None:
     assert agent_tasks.poll_missed_failures_task() == 0
+
+
+@override_settings(GITHUB_APP_SLUG="buildfix-test")
+def test_a_bot_run_rerun_by_a_person_is_not_started(repo: Any, queued: list[int]) -> None:
+    """audit_2 H2: like the webhook path, either actor being the BuildFix bot refuses the run."""
+    run = make_run(actor_login="dev", actor_logins=("buildfix-test[bot]", "dev"))
+    assert poll_missed_failures(FakeGitHub(recent_failed_runs=[9], run=run)) == 0
+    assert not Investigation.objects.exists()
