@@ -9,6 +9,8 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core.client_ip import client_ip
+
 from . import lockout
 from .invitations import RegistrationRefused, registration_mode
 from .models import User
@@ -71,7 +73,8 @@ class LoginView(APIView):
     def post(self, request: Request) -> Response:
         raw_email = request.data.get("email") if hasattr(request.data, "get") else None
         email = str(raw_email or "")[:254]
-        if email and lockout.locked_out(email):
+        ip = client_ip(request._request)
+        if email and lockout.locked_out(email, ip):
             # Same answer whether or not the account exists.
             return Response(
                 {"detail": "Too many failed attempts for this email. Try again later."},
@@ -80,10 +83,10 @@ class LoginView(APIView):
         serializer = LoginSerializer(data=request.data, context={"request": request._request})
         if not serializer.is_valid():
             if email:
-                lockout.record_failure(email)
+                lockout.record_failure(email, ip)
             raise ValidationError(serializer.errors)
         user: User = serializer.validated_data["user"]
-        lockout.clear(email)
+        lockout.clear(email, ip)
         login(request._request, user)
         return Response(_user_payload(user))
 

@@ -163,7 +163,7 @@ def _resume_when_attempt_done(run: SandboxRun) -> None:
         transaction.on_commit(partial(resume_agent, run.investigation_id))
 
 
-def _claimable() -> Any:
+def _claimable(key: SandboxRunnerKey) -> Any:
     baseline_pending = SandboxRun.objects.filter(
         investigation=OuterRef("investigation"),
         run_number=OuterRef("run_number"),
@@ -174,9 +174,17 @@ def _claimable() -> Any:
     return (
         SandboxRun.objects.select_for_update(skip_locked=True)
         .filter(status=RunStatus.QUEUED)
+        .filter(**_tenant_filter(key))
         .exclude(Q(kind=RunKind.PATCHED) & Exists(baseline_pending))
         .order_by("created_at", "pk")
     )
+
+
+def _tenant_filter(key: SandboxRunnerKey) -> dict[str, Any]:
+    """A key bound to an organization sees only that organization's runs (audit_1 H4)."""
+    if key.organization_id is None:
+        return {}
+    return {"investigation__repository__organization_id": key.organization_id}
 
 
 def claim_next(
@@ -197,7 +205,7 @@ def claim_next(
         if active >= settings.SANDBOX_RUNNER_CONCURRENCY:
             return None
         for _ in range(_ARCHIVE_ATTEMPTS):
-            run = _claimable().first()
+            run = _claimable(key).first()
             if run is None:
                 return None
             storage = get_storage()

@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from apps.organizations.models import OrganizationMember
 
+from .invitations import registration_mode
 from .models import User
 
 
@@ -42,7 +43,9 @@ class RegisterSerializer(serializers.Serializer[User]):
 
     def validate_email(self, value: str) -> str:
         email = value.strip().lower()
-        if User.objects.filter(email__iexact=email).exists():
+        # Open registration (development only; prod refuses it) says so to help. In invite and
+        # closed modes the service answers exactly like a bad invitation (audit_1 L2).
+        if registration_mode() == "open" and User.objects.filter(email__iexact=email).exists():
             raise serializers.ValidationError("An account with this email already exists.")
         return email
 

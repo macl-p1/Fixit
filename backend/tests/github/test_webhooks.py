@@ -258,3 +258,36 @@ def test_start_from_webhook_skips_disconnected_repos(repo: Repository) -> None:
     repo.is_active = False
     repo.save()
     assert tasks.start_from_webhook(repo.pk, 9)["outcome"] == "repository not connected"
+
+
+def test_an_error_inside_handling_is_not_mistaken_for_a_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """audit_1 L5: a database conflict while handling the event returns 500 and records
+    nothing, so GitHub's redelivery is processed instead of being dropped as a duplicate."""
+    from django.db import IntegrityError
+
+    from apps.github_integration import webhooks
+
+    calls: list[str] = []
+
+    def failing(event: str, payload: Any) -> tuple[str, bool]:
+        calls.append(event)
+        if len(calls) == 1:
+            raise IntegrityError("unique constraint failed elsewhere")
+        return "pong", False
+
+    monkeypatch.setattr(webhooks, "handle", failing)
+    body = json.dumps({"zen": "x"}).encode()
+    headers = {
+        "HTTP_X_GITHUB_EVENT": "ping",
+        "HTTP_X_GITHUB_DELIVERY": "d-err",
+        "HTTP_X_HUB_SIGNATURE_256": sign(body),
+    }
+    client = APIClient(raise_request_exception=False)
+    first = client.post(URL, data=body, content_type="application/json", **headers)
+    assert first.status_code == 500
+    assert not WebhookDelivery.objects.filter(delivery_id="d-err").exists()
+    again = client.post(URL, data=body, content_type="application/json", **headers)
+    assert again.status_code == 200 and again.json()["detail"] == "pong"
+    assert WebhookDelivery.objects.get(delivery_id="d-err").outcome == "pong"

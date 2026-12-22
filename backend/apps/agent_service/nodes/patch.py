@@ -1,5 +1,7 @@
 from typing import Any
 
+from django.conf import settings
+
 from apps.agent_service.state import AgentState
 from apps.investigations.models import InvestigationStatus as S
 from apps.investigations.models import ProposedFix, ValidationStatus
@@ -61,6 +63,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             max_files=5,
             max_lines=200,
             allow_ci=any(p.startswith(".github/") for p in affected),
+            allow_workflows=settings.BUILDFIX_ALLOW_WORKFLOW_CHANGES,
         )
     if check.ok:
         status = ValidationStatus.PENDING

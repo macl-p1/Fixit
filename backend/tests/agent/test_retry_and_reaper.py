@@ -190,3 +190,23 @@ def test_beat_schedules_the_reaper() -> None:
 
     entries = {e["task"] for e in app.conf.beat_schedule.values()}
     assert "agent.reap_stuck_investigations" in entries
+
+
+def test_retry_needs_an_owner_or_admin(api: APIClient, queued: list[int]) -> None:
+    """audit_1 L1: a retry is a paid run (possibly on the organization's own OpenAI key), so
+    it needs the same role as connecting a repository."""
+    from apps.organizations.models import OrganizationMember, Role
+    from tests.factories import UserFactory
+
+    owner = UserFactory()
+    inv = owned_investigation(owner, status=S.FAILED)
+    developer = UserFactory()
+    OrganizationMember.objects.create(
+        organization=inv.repository.organization, user=developer, role=Role.DEVELOPER
+    )
+    api.force_authenticate(developer)
+    response = api.post(f"/api/investigations/{inv.pk}/retry/")
+    assert response.status_code == 403
+    assert queued == []
+    inv.refresh_from_db()
+    assert inv.status == S.FAILED

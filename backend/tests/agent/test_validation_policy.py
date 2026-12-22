@@ -692,3 +692,32 @@ def test_partial_acceptance_always_has_preexisting_failures_and_reproduced_targe
     assert verdict.report["preexisting_failures"]
     assert verdict.report["targets_fixed"] == [T]
     assert verdict.report["potentially_flaky"] == [] and verdict.report["new_failures"] == []
+
+
+# -- audit_1 M2: a patch that changes the failing test itself ---------------------------------------
+
+
+def test_patch_changing_a_target_tests_file_is_flagged() -> None:
+    verdict = decide(
+        base(t(T, "failed")),
+        patched(t(T, "passed")),
+        changed=["src/shop/cart.py", "tests/test_cart.py"],
+    )
+    assert verdict.status == V.PASSED
+    assert verdict.report["target_tests_changed"] == ["tests/test_cart.py"]
+
+
+def test_patch_leaving_target_tests_alone_is_not_flagged() -> None:
+    verdict = decide(base(t(T, "failed")), patched(t(T, "passed")))
+    assert verdict.report["target_tests_changed"] == []
+
+
+def test_module_target_file_changed_is_flagged() -> None:
+    verdict = decide(
+        base(t(MODULE, "error", collection_error=True), exit_code=2),
+        patched(t(T, "passed")),
+        ci=[MODULE],
+        claimed=[MODULE],
+        changed=["tests/test_cart.py"],
+    )
+    assert verdict.report["target_tests_changed"] == ["tests/test_cart.py"]

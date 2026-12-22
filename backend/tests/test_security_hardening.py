@@ -234,8 +234,9 @@ def test_spoofed_forwarded_for_does_not_bypass_the_auth_rate_limit() -> None:
     assert 429 in codes  # auth scope is 10/min; every request had a different forged IP
 
 
-@override_settings(LOGIN_FAILURE_LIMIT=3)
+@override_settings(LOGIN_FAILURE_LIMIT=10, LOGIN_FAILURE_GLOBAL_LIMIT=3)
 def test_per_email_lockout_applies_across_ips_and_even_to_the_right_password() -> None:
+    """A distributed attack on one email still hits the (higher) per-email limit."""
     user = UserFactory(email="victim@example.com")
     user.set_password("right-Passphrase-42")
     user.save()
@@ -270,6 +271,31 @@ def test_lockout_looks_the_same_for_unknown_emails_and_resets_on_success() -> No
             "/api/auth/login/", {"email": "ok@example.com", "password": password}, format="json"
         )
     assert r.status_code == 400  # success cleared the count: 2 failures since, not 4
+
+
+@override_settings(LOGIN_FAILURE_LIMIT=3, LOGIN_FAILURE_GLOBAL_LIMIT=50)
+def test_failures_from_one_ip_dont_lock_the_user_out_elsewhere() -> None:
+    """audit_1 L3: one attacker's failures lock that attacker's IP, not the account."""
+    user = UserFactory(email="target@example.com")
+    user.set_password("right-Passphrase-42")
+    user.save()
+    attacker = APIClient(REMOTE_ADDR="203.0.113.7")
+    for _ in range(3):
+        attacker.post(
+            "/api/auth/login/", {"email": "target@example.com", "password": "x"}, format="json"
+        )
+    blocked = attacker.post(
+        "/api/auth/login/",
+        {"email": "target@example.com", "password": "right-Passphrase-42"},
+        format="json",
+    )
+    assert blocked.status_code == 429
+    owner = APIClient(REMOTE_ADDR="198.51.100.20").post(
+        "/api/auth/login/",
+        {"email": "target@example.com", "password": "right-Passphrase-42"},
+        format="json",
+    )
+    assert owner.status_code == 200
 
 
 # -- H3: pause switch, one active per repository, daily cap -----------------------------------
@@ -550,3 +576,27 @@ def test_gen_secrets_fills_only_placeholders_and_keeps_the_file_private(tmp_path
     assert len(base64.urlsafe_b64decode(values["BYOK_ENCRYPTION_KEY"])) == 32
     assert values["BYOK_ENCRYPTION_KEY"] not in out.stdout
     assert oct(env.stat().st_mode & 0o777) == "0o600"
+
+
+@override_settings(REGISTRATION_MODE="invite")
+def test_invite_mode_doesnt_reveal_whether_an_email_has_an_account() -> None:
+    """audit_1 L2: with or without an account, the same refusal (status and body)."""
+    UserFactory(email="taken@example.com")
+    taken = register(APIClient(), "taken@example.com", "made-up-token")
+    free = register(APIClient(), "free@example.com", "made-up-token")
+    assert taken.status_code == free.status_code == 403
+    assert taken.json() == free.json()
+    taken_no_invite = register(APIClient(), "taken@example.com")
+    free_no_invite = register(APIClient(), "free@example.com")
+    assert taken_no_invite.status_code == free_no_invite.status_code
+    assert taken_no_invite.json() == free_no_invite.json()
+
+
+@override_settings(REGISTRATION_MODE="invite")
+def test_a_valid_invite_for_an_existing_account_is_refused_without_creating_anything() -> None:
+    UserFactory(email="taken@example.com")
+    _, token = create_invitation("taken@example.com")
+    response = register(APIClient(), "taken@example.com", token)
+    assert response.status_code == 403
+    assert User.objects.filter(email="taken@example.com").count() == 1
+    assert Invitation.objects.get().used_at is None

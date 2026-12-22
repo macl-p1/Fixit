@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from apps.agent_service.nodes.base import read_excerpt
 from apps.agent_service.tools import RepoTools
 from apps.agent_service.workspace import Workspace, WorkspaceError
 from tests.agent.helpers import SHOP_REPO, make_raw_tarball, make_tarball
@@ -147,3 +148,53 @@ def test_tool_specs_are_strict_json_schemas(ws: Workspace) -> None:
     for tool in specs.values():
         assert tool.parameters["additionalProperties"] is False
         assert set(tool.parameters["required"]) == set(tool.parameters["properties"])
+
+
+# -- audit_1 M1: secrets in repository files never reach the model ------------------------------
+
+SECRET_FILES = {
+    ".env": "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456\n",
+    # Fake keys, split so secret scanners don't flag the test file itself.
+    "deploy/id_rsa": "-----BEGIN OPENSSH "
+    + "PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+    "certs/server.pem": "-----BEGIN " + "PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n",
+    ".pypirc": "[pypi]\npassword = hunter2hunter2\n",
+}
+
+
+@pytest.fixture
+def leaky(tmp_path: Path) -> Workspace:
+    ws = Workspace(tmp_path)
+    files = {
+        **SECRET_FILES,
+        "src/app.py": 'GITHUB_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"\nx = 1\n',
+        "README.md": "needle\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text + "needle\n")
+    return ws
+
+
+def test_secret_files_are_hidden_from_the_model(leaky: Workspace) -> None:
+    tools = RepoTools(leaky)
+    listing = tools.list_files(".")
+    for name in SECRET_FILES:
+        assert name not in listing
+        assert tools.read_file(name).startswith("ERROR")
+    hits = tools.search_code("needle")
+    assert "README.md" in hits and "src/app.py" in hits
+    for name in SECRET_FILES:
+        assert name not in hits
+    assert read_excerpt(leaky, ".env") is None
+
+
+def test_tool_output_and_excerpts_are_redacted(leaky: Workspace) -> None:
+    tools = RepoTools(leaky)
+    for text in (
+        tools.read_file("src/app.py"),
+        tools.search_code("GITHUB_TOKEN"),
+        read_excerpt(leaky, "src/app.py") or "",
+    ):
+        assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in text
+        assert "[REDACTED]" in text

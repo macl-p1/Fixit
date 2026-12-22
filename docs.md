@@ -951,3 +951,22 @@ New rule (`validation_policy._module_state` / `_could_cause_skips`):
 - The skipped tests are recorded in the report as `skipped_in_targets` and listed in the PR ("Skipped by the project itself") and on the dashboard.
 
 Tests: 10 new policy tests (accepted case, 7 guardrail cases, cross-target case, all-skipped case), 1 PR-body test, 1 frontend test. One existing case that expected rejection of "pass + skip" now uses "pass + fail". Backend 1442 passed, 25 skipped on PostgreSQL 16 and 1438 passed on SQLite; frontend 62 passed; ruff, mypy, ESLint and tsc clean. SPEC §3.6 updated.
+
+## Security audit 1 and remediation (2026-12-22)
+
+Full report: [audit_1.md](audit_1.md). Thirteen findings (4 High, 3 Medium, 6 Low), all fixed or mitigated test-first:
+- **H1:** CI env denies `PYTEST_*`, `COV*` and other test-tool variables; the executor pins `PYTEST_ADDOPTS` and `PYTEST_PLUGINS` empty.
+- **H2:** patches may not change `conftest.py`; indirect hook registration and `pytest11` entry points are refused.
+- **H3:** workflow-file changes are off by default (`BUILDFIX_ALLOW_WORKFLOW_CHANGES`); repositories should exclude `buildfix/**` from push triggers; the fork model is on gate B.
+- **H4:** runner keys can be bound to an organization (`runner_key create --organization`, migration `sandbox_service.0005`); gate B requires it.
+- **M1:** tool results are redacted and credential files are hidden from the model.
+- **M2:** PRs and the dashboard warn when a fix edits the failing test itself.
+- **M3:** PRs list changes outside the diagnosed cause and risky additions.
+- **L1:** retry needs owner or admin.
+- **L2:** no account enumeration at registration in invite and closed modes.
+- **L3:** lockout per email and IP plus a global per-email limit (`LOGIN_FAILURE_GLOBAL_LIMIT`).
+- **L4:** downloads are streamed and capped from the first byte.
+- **L5:** webhook errors return 500 instead of looking like duplicates.
+- **L6:** identical failures across attempts stop early as environment-dependent.
+
+Backend 1491 passed on PostgreSQL 16 and 1487 on SQLite; Docker 21/21 under runc and runsc; frontend 63 passed.

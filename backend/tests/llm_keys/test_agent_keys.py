@@ -253,7 +253,9 @@ def test_a_retry_records_who_started_it(
     monkeypatch.setattr(agent_tasks.run_investigation, "delay", lambda _id: None)
     inv = InvestigationFactory(status=S.FAILED)
     user = UserFactory()
-    OrganizationMemberFactory(organization=org_of(inv), user=user, role=Role.DEVELOPER)
+    OrganizationMemberFactory(
+        organization=org_of(inv), user=user, role=Role.ADMIN
+    )  # audit_1 L1: retry needs owner/admin
     api = APIClient()
     api.force_authenticate(user)
     with django_capture_on_commit_callbacks(execute=True):

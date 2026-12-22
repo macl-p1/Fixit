@@ -110,6 +110,11 @@ export function TestDiff({ status, report }: { status: string; report: unknown }
         <span className={v.cls}>{v.label}</span>
       </div>
       {r.inconclusive_reason ? <p className="bf-cap" style={{ margin: 0 }}>{r.inconclusive_reason}</p> : null}
+      <TestList
+        title="Fix changes the failing test itself"
+        names={r.target_tests_changed}
+        note="The tests pass, but the fix edits the test it makes pass. Check whether the test was really wrong or whether the fix just makes it agree with the bug."
+      />
       <TestList title="Target failures fixed" names={r.targets_fixed} />
       <TestList
         title="Pre-existing failures remaining"

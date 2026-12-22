@@ -9,6 +9,18 @@ import re
 
 REDACTED = "[REDACTED]"
 
+# File names that hold credentials: never shown to the model (audit_1 M1), never patched.
+SECRET_FILE_NAMES = re.compile(
+    r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.npmrc|\.pypirc|"
+    r"credentials(?:\..*)?|\.netrc)$"
+)
+
+
+def is_secret_file(name: str) -> bool:
+    """Whether a file's base name looks like a credential file."""
+    return bool(SECRET_FILE_NAMES.match(name))
+
+
 # Whole-token shapes: the entire match is replaced.
 _TOKEN_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),

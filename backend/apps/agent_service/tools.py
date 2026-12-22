@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .llm.base import Tool
+from .redact import is_secret_file, redact
 from .workspace import Workspace, WorkspaceError
 
 SKIP_DIRS = {
@@ -124,7 +125,7 @@ class RepoTools:
             target = self.workspace.resolve(path)
         except WorkspaceError as exc:
             return f"ERROR: {exc}"
-        if not target.is_file():
+        if not target.is_file() or is_secret_file(target.name):
             return f"ERROR: no such file: {path}"
         if target.stat().st_size > MAX_FILE_BYTES:
             return f"ERROR: file too large to read: {path}"
@@ -165,13 +166,14 @@ class RepoTools:
             if item.is_dir():
                 if item.name not in SKIP_DIRS:
                     yield from self._walk(item)
-            elif item.is_file():
+            elif item.is_file() and not is_secret_file(item.name):
                 yield item
 
     def _rel(self, path: Path) -> str:
         return path.relative_to(self.workspace.root).as_posix()
 
     def _cap(self, text: str) -> str:
+        text = redact(text)  # every tool result reaching the model is redacted (audit_1 M1)
         if len(text) <= self.max_output_chars:
             return text
         return text[: self.max_output_chars] + "\n… [output truncated]"

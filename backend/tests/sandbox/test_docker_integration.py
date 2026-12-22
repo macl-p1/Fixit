@@ -213,6 +213,7 @@ def test_ci_env_is_visible():
 def test_sandbox_environment_is_unchanged():
     assert os.environ["PATH"] == "/deps/venv/bin:/usr/local/bin:/usr/bin:/bin"
     assert os.environ["HOME"] == "/tmp"
+    assert os.environ["PYTEST_ADDOPTS"] == "" and os.environ["PYTEST_PLUGINS"] == ""
     for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "PIP_INDEX_URL", "LD_PRELOAD"):
         assert name not in os.environ, name
 """

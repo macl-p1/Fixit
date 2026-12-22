@@ -116,7 +116,7 @@ def _outcomes(run: SandboxRun | None) -> dict[str, str]:
     return {t["node_id"]: t["outcome"] for t in run.test_results if t.get("node_id")}
 
 
-def _fingerprints(run: SandboxRun) -> dict[str, tuple[str, str, str]]:
+def fingerprints(run: SandboxRun) -> dict[str, tuple[str, str, str]]:
     """(outcome, failure kind, exception type) per failing test: how it fails, not why."""
     prints: dict[str, tuple[str, str, str]] = {}
     for t in run.test_results or []:
@@ -274,6 +274,11 @@ def evaluate(
         "ci_not_reproduced": [],
         "baseline": _counts(baseline),
         "patched": _counts(patched),
+        # audit_1 M2: the patch edits a file of a test it claims to fix. Reported, not refused:
+        # sometimes the test really is wrong, but a reviewer must know.
+        "target_tests_changed": sorted(
+            {target.split("::", 1)[0] for target in targets} & set(changed_files)
+        ),
     }
 
     def verdict(status: ValidationStatus, problem: str = "") -> Verdict:
@@ -471,8 +476,8 @@ def evaluate(
             "patch; no pull request is opened",
         )
 
-    before_prints = _fingerprints(baseline)
-    after_prints = _fingerprints(patched)
+    before_prints = fingerprints(baseline)
+    after_prints = fingerprints(patched)
     changed = [n for n in failing_after if before_prints.get(n) != after_prints.get(n)]
     if changed:
         report["changed_failures"] = [

@@ -14,6 +14,7 @@ from apps.investigations.status import transition
 
 from ..llm.base import LLMClient, LLMResult, TokenUsage
 from ..prompts import render
+from ..redact import is_secret_file, redact
 from ..state import AgentState
 from ..workspace import Workspace
 
@@ -133,10 +134,10 @@ def read_excerpt(workspace: Workspace, path: str, max_chars: int = MAX_FILE_CHAR
         target = workspace.resolve(path)
     except Exception:  # noqa: BLE001 - any bad path is simply not available
         return None
-    if not target.is_file():
+    if not target.is_file() or is_secret_file(target.name):
         return None
     try:
-        text = target.read_text()
+        text = redact(target.read_text())  # audit_1 M1
     except (UnicodeDecodeError, OSError):
         return None
     if len(text) > max_chars:

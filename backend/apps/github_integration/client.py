@@ -7,6 +7,7 @@
 - Downloads are size-capped.
 """
 
+import json
 import re
 import threading
 import time
@@ -216,6 +217,25 @@ def _raise_for_status(response: httpx.Response, action: str) -> None:
     try:
         message = str(response.json().get("message", ""))[:200]
     except ValueError:
+        message = ""
+    text = f"GitHub API error {response.status_code} while {action}: {message}".rstrip(": ")
+    if response.status_code in (404, 410):
+        raise GitHubNotFound(text, response.status_code)
+    raise GitHubError(text, response.status_code)
+
+
+def _raise_for_status_streamed(response: httpx.Response, action: str) -> None:
+    """``_raise_for_status`` for a streamed response: reads at most a small error body."""
+    if response.is_success:
+        return
+    body = b""
+    for chunk in response.iter_bytes():
+        body += chunk
+        if len(body) > 64 * 1024:
+            break
+    try:
+        message = str(json.loads(body or b"{}").get("message", ""))[:200]
+    except (ValueError, AttributeError):
         message = ""
     text = f"GitHub API error {response.status_code} while {action}: {message}".rstrip(": ")
     if response.status_code in (404, 410):
@@ -537,38 +557,37 @@ class GitHubClient:
         return body
 
     def _download(self, url: str, token: str, cap: int, *, keep: str) -> tuple[bytes, bool]:
-        """GET with one hand-followed redirect. Returns (bytes, truncated)."""
-        response = self._request(url, token)
-        if response.status_code in (301, 302, 303, 307, 308):
-            location = response.headers.get("Location", "")
-            if not host_allowed(location):
-                raise GitHubError(
-                    f"redirect to a host that is not allowed: {urlsplit(location).hostname}"
-                )
-            url, token_for_next = location, None  # never send the token to storage hosts
-        else:
-            _raise_for_status(response, "downloading")
-            return self._cap(response.content, cap, keep)
-
+        """GET with one hand-followed redirect, streamed and capped while reading (audit_1 L4).
+        Returns (bytes, truncated)."""
+        if not host_allowed(url):
+            raise GitHubError(f"host not allowed: {urlsplit(url).hostname}")
         with self.http.stream(
-            "GET", url, headers=_headers(token_for_next), follow_redirects=False, timeout=120
+            "GET", url, headers=_headers(token), follow_redirects=False, timeout=120
+        ) as first:
+            if first.status_code not in (301, 302, 303, 307, 308):
+                _raise_for_status_streamed(first, "downloading")
+                return self._read_capped(first, cap, keep)
+            location = first.headers.get("Location", "")
+        if not host_allowed(location):
+            raise GitHubError(
+                f"redirect to a host that is not allowed: {urlsplit(location).hostname}"
+            )
+        # never send the token to storage hosts
+        with self.http.stream(
+            "GET", location, headers=_headers(None), follow_redirects=False, timeout=120
         ) as stream:
-            _raise_for_status(stream, "downloading")
-            buffer = bytearray()
-            truncated = False
-            for chunk in stream.iter_bytes():
-                buffer.extend(chunk)
-                if len(buffer) > cap:
-                    if keep == "error":
-                        raise GitHubError(f"download too large (limit {cap} bytes)")
-                    del buffer[: len(buffer) - cap]
-                    truncated = True
-            return bytes(buffer), truncated
+            _raise_for_status_streamed(stream, "downloading")
+            return self._read_capped(stream, cap, keep)
 
     @staticmethod
-    def _cap(data: bytes, cap: int, keep: str) -> tuple[bytes, bool]:
-        if len(data) <= cap:
-            return data, False
-        if keep == "error":
-            raise GitHubError(f"download too large (limit {cap} bytes)")
-        return data[-cap:], True
+    def _read_capped(stream: httpx.Response, cap: int, keep: str) -> tuple[bytes, bool]:
+        buffer = bytearray()
+        truncated = False
+        for chunk in stream.iter_bytes():
+            buffer.extend(chunk)
+            if len(buffer) > cap:
+                if keep == "error":
+                    raise GitHubError(f"download too large (limit {cap} bytes)")
+                del buffer[: len(buffer) - cap]
+                truncated = True
+        return bytes(buffer), truncated

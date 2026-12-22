@@ -299,3 +299,28 @@ def test_workflow_file_writes_also_get_the_workflows_permission(
             "workflows": "write",
         },
     }
+
+
+def test_direct_download_stops_reading_at_the_cap(
+    keypair: tuple[str, rsa.RSAPublicKey], mock: respx.MockRouter
+) -> None:
+    """audit_1 L4: a response that isn't a redirect is streamed and capped while reading, never
+    loaded whole first."""
+    sha = "c" * 40
+    served: list[int] = []
+
+    def chunks() -> Iterator[bytes]:
+        for i in range(1000):
+            served.append(i)
+            yield b"x" * 1024
+
+    mock.get(f"{API}/repos/{REPO}/tarball/{sha}").mock(
+        side_effect=lambda request: httpx.Response(200, content=chunks())
+    )
+    http = httpx.Client()
+    tiny = GitHubClient(
+        GitHubAppAuth("12345", keypair[0], http), http=http, max_tarball_bytes=10 * 1024
+    )
+    with pytest.raises(GitHubError, match="too large"):
+        tiny.download_tarball(77, REPO, sha)
+    assert len(served) < 50  # stopped soon after 10 KiB, not after the whole megabyte

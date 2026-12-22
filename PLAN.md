@@ -871,6 +871,8 @@ Each task lists its **objective**, **steps**, **acceptance criteria**, **securit
      - 6.8 alarms live;
      - 6.10 restore rehearsed;
      - a written threat model and security review (OWASP ASVS level 1 basics, dependency audit, IAM review), with findings fixed or accepted by the owner.
+     - every sandbox runner key bound to one organization (`runner_key create --organization`), and one sandbox host or VM per tenant or tenant pool, so an escape on the sandbox host can't read or forge another tenant's runs (audit_1 H4);
+     - BuildFix branches pushed to a BuildFix-owned fork (or another way to keep repository secrets out of unreviewed runs), or each repository confirmed to exclude `buildfix/**` from `on: push` triggers (audit_1 H3).
   2. **Invitations:** `BUILDFIX_REGISTRATION=invite` with single-use invite codes tied to an email address; on acceptance, the GitHub account is added to the installation allowlist. Production App switched to public with the allowlist enforced (D12).
   3. **What users agree to** (text owned by the owner):
      - repository code, CI logs and excerpts are sent to OpenAI;

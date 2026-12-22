@@ -141,6 +141,16 @@ describe("TestDiff", () => {
     expect(screen.getByText("tests/test_release.py::T::test_backend")).toBeInTheDocument();
   });
 
+  it("warns when the fix changes the failing test itself", () => {
+    render(
+      <TestDiff
+        status="passed"
+        report={{ policy_version: 2, targets_fixed: ["tests/a.py::t"], target_tests_changed: ["tests/a.py"] }}
+      />,
+    );
+    expect(screen.getByText("Fix changes the failing test itself (1)")).toBeInTheDocument();
+  });
+
   it("shows changed and disappeared tests", () => {
     render(
       <TestDiff

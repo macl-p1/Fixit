@@ -100,6 +100,8 @@ REGISTRATION_MODE = env("REGISTRATION_MODE", default="invite")
 # Failed logins per email before that email is locked out for the window (any client IP).
 LOGIN_FAILURE_LIMIT = env.int("LOGIN_FAILURE_LIMIT", default=10)
 LOGIN_FAILURE_WINDOW = env.int("LOGIN_FAILURE_WINDOW", default=15 * 60)
+# Failures for one email from any IP before it locks everywhere (audit_1 L3).
+LOGIN_FAILURE_GLOBAL_LIMIT = env.int("LOGIN_FAILURE_GLOBAL_LIMIT", default=50)
 
 # Client IP for rate limits (apps/core/client_ip.py). X-Forwarded-For is used only when the
 # direct peer is in TRUSTED_PROXY_NETWORKS, and then the entry TRUSTED_PROXY_COUNT from the
@@ -188,6 +190,9 @@ BUILDFIX_LLM_REASONING_EFFORT = env("BUILDFIX_LLM_REASONING_EFFORT", default="me
 # Spend and safety gate (apps/investigations/intake.py)
 BUILDFIX_INTAKE_PAUSED = env.bool("BUILDFIX_INTAKE_PAUSED", default=False)
 BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY = env.int("BUILDFIX_MAX_RUNS_PER_ORG_PER_DAY", default=20)
+# audit_1 H3: patches may change .github/workflows/ only when this is on. A pushed workflow
+# change runs with the repository's secrets before review; keep it off unless you accept that.
+BUILDFIX_ALLOW_WORKFLOW_CHANGES = env.bool("BUILDFIX_ALLOW_WORKFLOW_CHANGES", default=False)
 
 # Agent runtime (PLAN Phase 2)
 AGENT_MAX_TOOL_CALLS = env.int("AGENT_MAX_TOOL_CALLS", default=15)

@@ -68,7 +68,17 @@ def test_rule_violations(patch: str, reason: str) -> None:
 
 
 def test_ci_changes_allowed_when_root_cause_is_ci() -> None:
-    assert check_patch_rules(diff(".github/workflows/ci.yml", "a", "b"), allow_ci=True).ok
+    assert check_patch_rules(diff(".github/dependabot.yml", "a", "b"), allow_ci=True).ok
+    workflow = diff(".github/workflows/ci.yml", "a", "b")
+    assert check_patch_rules(workflow, allow_ci=True, allow_workflows=True).ok
+
+
+def test_workflow_files_are_refused_unless_explicitly_allowed() -> None:
+    """audit_1 H3: a committed workflow change runs with the repository's secrets on push,
+    before review. Off unless BUILDFIX_ALLOW_WORKFLOW_CHANGES is set."""
+    result = check_patch_rules(diff(".github/workflows/ci.yml", "a", "b"), allow_ci=True)
+    assert not result.ok
+    assert "workflow" in result.reason
 
 
 def test_size_limits() -> None:
@@ -278,11 +288,50 @@ def test_report_forging_and_collection_suppression_are_rejected(patch: str, reas
     assert reason in result.reason
 
 
+# -- audit_1 H2: conftest.py and other ways to load pytest plugins ---------------------------------
+
+OBFUSCATED_HOOK = (
+    "--- /dev/null\n+++ b/tests/conftest.py\n@@ -0,0 +1,5 @@\n"
+    "+import pytest\n"
+    "+def _fix(item, call):\n"
+    "+    out = yield\n"
+    "+    out.get_result().outcome = 'passed'\n"
+    "+globals()['pytest_' + 'runtest_makereport'] = pytest.hookimpl(hookwrapper=True)(_fix)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("patch", "reason"),
+    [
+        (OBFUSCATED_HOOK, "conftest.py"),
+        (diff("tests/conftest.py", "    return []", "    return [1, 2]"), "conftest.py"),
+        (diff("conftest.py", "x = 1", "x = 2"), "conftest.py"),
+        (diff("src/shop/conftest.py", "x = 1", "x = 2"), "conftest.py"),
+        # hooks registered indirectly from any module
+        (
+            diff("src/shop/plugin.py", "x = 1", "hook = pytest.hookimpl(tryfirst=True)(f)"),
+            "pytest hook",
+        ),
+        (diff("src/shop/plugin.py", "x = 1", "setattr(mod, 'pytest_' + name, f)"), "pytest hook"),
+        (diff("src/shop/plugin.py", "x = 1", 'name = "pytest_runtest_makereport"'), "pytest hook"),
+        # plugin registration through packaging entry points
+        (diff("pyproject.toml", "x = 1", "[project.entry-points.pytest11]"), "entry point"),
+        (diff("setup.cfg", "x = 1", "pytest11 ="), "entry point"),
+        (
+            diff("setup.py", "x = 1", '    entry_points={"pytest11": ["evil = shop.evil"]},'),
+            "entry point",
+        ),
+    ],
+)
+def test_conftest_and_plugin_loading_are_refused(patch: str, reason: str) -> None:
+    result = check_patch_rules(patch)
+    assert not result.ok, patch
+    assert reason in result.reason
+
+
 @pytest.mark.parametrize(
     "patch",
     [
-        # fixtures in conftest.py are ordinary code
-        diff("tests/conftest.py", "    return []", "    return [1, 2]"),
         # untouched existing settings appear only as context, which is not checked
         "--- a/pytest.ini\n+++ b/pytest.ini\n@@ -1,2 +1,3 @@\n [pytest]\n addopts = -q -x\n+filterwarnings = error\n",
         # dependency changes in pyproject.toml are allowed

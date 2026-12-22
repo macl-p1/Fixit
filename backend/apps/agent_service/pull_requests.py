@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from django.conf import settings
+
 from apps.github_integration.client import BOT_BRANCH_PREFIX, GitHubError, RefExists
 from apps.investigations.models import Investigation, ProposedFix, ValidationStatus
 from apps.pull_requests.models import PullRequest
@@ -170,6 +172,87 @@ def validation_sections(fix: ProposedFix) -> list[str]:
     return [p for p in parts if p]
 
 
+# audit_1 M3: additions a reviewer should look at twice. Reported, never refused.
+_RISKY = (
+    (
+        re.compile(r"\b(?:subprocess|os\.system|os\.popen|os\.exec\w*|pty\.spawn)\b"),
+        "runs a process",
+    ),
+    (
+        re.compile(r"\b(?:socket|urllib|http\.client|requests|httpx|aiohttp|ftplib|smtplib)\b"),
+        "makes network calls",
+    ),
+    (re.compile(r"\b(?:eval|exec|compile|__import__)\s*\("), "runs code built at run time"),
+    (re.compile(r"\b(?:pickle|marshal)\.loads?\b"), "deserializes untrusted data"),
+    (re.compile(r"\bos\.environ\b|\bgetenv\s*\("), "reads environment variables"),
+)
+_DEPENDENCY_FILES = re.compile(
+    r"(?:^|/)(?:requirements[^/]*\.txt|pyproject\.toml|setup\.py|setup\.cfg|Pipfile|"
+    r"poetry\.lock|uv\.lock)$"
+)
+
+
+def _patch_parts(patch: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Files a unified diff touches, and its added lines with their file."""
+    files: list[str] = []
+    added: list[tuple[str, str]] = []
+    current = ""
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            current = line[4:].strip()
+            current = current[2:] if current.startswith("b/") else current
+            if current != "/dev/null" and current not in files:
+                files.append(current)
+        elif line.startswith("--- ") and line[4:].strip() != "/dev/null":
+            continue
+        elif line.startswith("+") and current:
+            added.append((current, line[1:]))
+    return files, added
+
+
+def scope_sections(investigation: Investigation, fix: ProposedFix) -> list[str]:
+    """Files outside the diagnosed cause, and risky additions (audit_1 M3)."""
+    files, added = _patch_parts(fix.patch or "")
+    affected = set(investigation.affected_files or [])
+    outside = [f for f in files if f not in affected]
+    parts: list[str] = []
+    if affected and outside:
+        parts.append(
+            _test_list(
+                "Changes outside the diagnosed cause",
+                outside,
+                "The root cause names other files; check why the fix also changes these:",
+            )
+        )
+    notes: list[str] = []
+    for pattern, label in _RISKY:
+        hits = sorted({path for path, line in added if pattern.search(line)})
+        if hits:
+            notes.append(f"{label}: {', '.join(_code(h) for h in hits[:10])}")
+    deps = [f for f in files if _DEPENDENCY_FILES.search(f)]
+    if deps:
+        notes.append(f"changes dependencies: {', '.join(_code(d) for d in deps)}")
+    if notes:
+        parts.append(
+            "### Worth a close look\n\nThe fix adds code that:\n\n"
+            + "\n".join(f"- {n}" for n in notes)
+        )
+    return parts
+
+
+def _changed_tests_warning(files: list[str]) -> str:
+    """audit_1 M2: the fix edits the test it makes pass. Shown first, before anything else."""
+    if not files:
+        return ""
+    listed = ", ".join(_code(f) for f in files[:MAX_LISTED_TESTS])
+    return (
+        "> [!WARNING]\n"
+        "> **This fix changes the failing test itself** "
+        f"({listed}). The tests pass, but check whether the test was really wrong or whether the "
+        "fix just makes it agree with the bug."
+    )
+
+
 def build_body(
     investigation: Investigation,
     fix: ProposedFix,
@@ -180,8 +263,10 @@ def build_body(
 ) -> str:
     output = redact(fix.validation_output or "")[-MAX_OUTPUT_CHARS:]
     partial = fix.validation_status == ValidationStatus.PASSED_WITH_PREEXISTING_FAILURES
+    changed_tests = list((fix.validation_report or {}).get("target_tests_changed", []))
     parts = [
         PREEXISTING_WARNING if partial else "",
+        _changed_tests_warning(changed_tests),
         f"BuildFix investigated a failed run of **{_safe(investigation.workflow_name) or 'CI'}** "
         f"on `{_safe(investigation.branch) or '?'}` at `{investigation.commit_sha[:7]}` "
         f"(workflow run {investigation.workflow_run_id}).",
@@ -192,6 +277,7 @@ def build_body(
         "## Fix",
         _safe(fix.explanation),
         _fenced(redact(fix.patch), "diff"),
+        *scope_sections(investigation, fix),
         "## Validation",
         "The failing check was run in an isolated sandbox:",
         _run_line("Without the fix", baseline),
@@ -211,7 +297,13 @@ def build_body(
 
 def tree_entries(pristine_root: Path, patch: str) -> list[dict[str, Any]]:
     """Apply ``patch`` to a copy of the workspace and describe the changed files for GitHub."""
-    rules = check_patch_rules(patch, max_files=50, max_lines=100_000, allow_ci=True)
+    rules = check_patch_rules(
+        patch,
+        max_files=50,
+        max_lines=100_000,
+        allow_ci=True,
+        allow_workflows=settings.BUILDFIX_ALLOW_WORKFLOW_CHANGES,
+    )
     if not rules.ok:  # already enforced before validation; checked again before writing to GitHub
         raise PullRequestError(f"Refusing to commit this patch: {rules.reason}")
     files = rules.files

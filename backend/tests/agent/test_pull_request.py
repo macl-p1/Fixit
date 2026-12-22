@@ -245,6 +245,73 @@ def test_pr_body_names_tests_skipped_in_a_fixed_module(investigation: Investigat
     assert "tests/test_release.py::T::test_backend" in body
 
 
+def test_pr_step_refuses_workflow_files_by_default(tmp_path: Path) -> None:
+    from apps.agent_service.pull_requests import tree_entries
+
+    root = tmp_path / "repo"
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / ".github/workflows/ci.yml").write_text("a\n")
+    patch = "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n"
+    with pytest.raises(PullRequestError) as excinfo:
+        tree_entries(root, patch)
+    assert "workflow" in str(excinfo.value)
+    with override_settings(BUILDFIX_ALLOW_WORKFLOW_CHANGES=True):
+        assert [e["path"] for e in tree_entries(root, patch)] == [".github/workflows/ci.yml"]
+
+
+def test_pr_body_warns_when_the_fix_changes_the_failing_test(investigation: Investigation) -> None:
+    fix = ProposedFixFactory(
+        investigation=investigation,
+        validation_status=ValidationStatus.PASSED,
+        validation_report={
+            "policy_version": 2,
+            "basis": "targets",
+            "targets_fixed": ["tests/test_cart.py::test_total"],
+            "target_tests_changed": ["tests/test_cart.py"],
+            "baseline": {"tests": 1, "failures": 1},
+            "patched": {"tests": 1},
+        },
+    )
+    body = build_body(investigation, fix, baseline=None, patched=None)
+    assert "This fix changes the failing test itself" in body
+    assert body.index("This fix changes the failing test itself") < body.index("## Fix")
+
+
+RISKY_PATCH = (
+    "--- a/src/shop/cart.py\n+++ b/src/shop/cart.py\n@@ -1,2 +1,3 @@\n"
+    " def cart_total(items):\n-    return sum(items) + 1\n+    return sum(items)\n"
+    "--- a/src/shop/util.py\n+++ b/src/shop/util.py\n@@ -1 +1,3 @@\n x = 1\n"
+    "+import subprocess\n+subprocess.run(['curl', 'https://example.invalid'])\n"
+    "--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1,2 @@\n pytest\n+requests\n"
+)
+
+
+def test_pr_body_points_out_scope_and_risky_additions(investigation: Investigation) -> None:
+    """audit_1 M3: files outside the diagnosed cause and risky additions are called out."""
+    investigation.affected_files = ["src/shop/cart.py"]
+    investigation.save(update_fields=["affected_files"])
+    fix = ProposedFixFactory(investigation=investigation, patch=RISKY_PATCH)
+    body = build_body(investigation, fix, baseline=None, patched=None)
+    assert "Changes outside the diagnosed cause" in body
+    scope = body.split("Changes outside the diagnosed cause", 1)[1].split("###", 1)[0]
+    assert "src/shop/util.py" in scope and "requirements.txt" in scope
+    assert "src/shop/cart.py" not in scope
+    assert "Worth a close look" in body
+    look = body.split("Worth a close look", 1)[1].split("###", 1)[0]
+    assert "runs a process" in look and "dependencies" in look
+
+
+def test_pr_body_has_no_scope_notes_for_a_focused_patch(investigation: Investigation) -> None:
+    investigation.affected_files = ["src/shop/cart.py"]
+    investigation.save(update_fields=["affected_files"])
+    fix = ProposedFixFactory(
+        investigation=investigation, patch=RISKY_PATCH.split("--- a/src/shop/util.py")[0]
+    )
+    body = build_body(investigation, fix, baseline=None, patched=None)
+    assert "Changes outside the diagnosed cause" not in body
+    assert "Worth a close look" not in body
+
+
 # -- helpers -------------------------------------------------------------------------------------
 
 

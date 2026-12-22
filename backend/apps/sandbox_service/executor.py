@@ -68,6 +68,9 @@ ENVIRONMENT = {
     "PIP_DISABLE_PIP_VERSION_CHECK": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
     "PYTHONUNBUFFERED": "1",
+    # Empty on purpose: nothing (CI env included) can add pytest flags or plugins this way.
+    "PYTEST_ADDOPTS": "",
+    "PYTEST_PLUGINS": "",
 }
 
 

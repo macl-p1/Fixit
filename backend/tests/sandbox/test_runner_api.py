@@ -593,3 +593,42 @@ class TestRunnerKeyCommand:
         assert runner(token).post(CLAIM).status_code == 401
         with pytest.raises(CommandError):
             call_command("runner_key", "revoke", row.key_id, stdout=StringIO())
+
+
+# -- audit_1 H4: runner keys bound to one organization ----------------------------------------------
+
+
+class TestOrganizationBoundKeys:
+    def test_a_bound_key_claims_only_its_organizations_runs(self, tmp_path: Path) -> None:
+        mine = InvestigationFactory()
+        theirs = InvestigationFactory()
+        assert mine.repository.organization_id != theirs.repository.organization_id
+        theirs_run = queue(tmp_path, RunKind.BASELINE, inv=theirs)  # older, first in line
+        mine_run = queue(tmp_path, RunKind.BASELINE, inv=mine)
+        _, token = create_runner_key("tenant-host", organization=mine.repository.organization)
+        body = runner(token).post(CLAIM).json()
+        assert body["run_id"] == mine_run.pk
+        assert runner(token).post(CLAIM).status_code == 204  # never the other org's run
+        theirs_run.refresh_from_db()
+        assert theirs_run.status == RunStatus.QUEUED and theirs_run.leased_by is None
+
+    def test_an_unbound_key_is_a_shared_pool(self, tmp_path: Path) -> None:
+        first = queue(tmp_path, RunKind.BASELINE)
+        _, token = create_runner_key("shared-host")
+        assert runner(token).post(CLAIM).json()["run_id"] == first.pk
+
+    def test_runner_key_command_binds_to_an_organization(self) -> None:
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        org = InvestigationFactory().repository.organization
+        out = StringIO()
+        call_command(
+            "runner_key", "create", "tenant-host", "--organization", str(org.pk), stdout=out
+        )
+        key = SandboxRunnerKey.objects.get(name="tenant-host")
+        assert key.organization_id == org.pk
+        listing = StringIO()
+        call_command("runner_key", "list", stdout=listing)
+        assert f"org {org.pk}" in listing.getvalue()

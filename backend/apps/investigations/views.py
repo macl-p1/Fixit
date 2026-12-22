@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 
 from apps.core.throttling import ScopedRateThrottle
 from apps.organizations.scoping import OrgScopedReadOnlyViewSet, int_param
+from apps.organizations.services import is_org_admin
 
 from .intake import IntakeRefused, check_intake
 from .models import Investigation, InvestigationStatus
@@ -84,6 +85,12 @@ class InvestigationViewSet(OrgScopedReadOnlyViewSet[Investigation]):
     def retry(self, request: Request, pk: str | None = None) -> Response:
         """Start the investigation over (only from failed / unable_to_fix)."""
         investigation = self.get_object()
+        # audit_1 L1: a retry is a paid run, so it needs the role that connects repositories.
+        if not is_org_admin(request.user, investigation.repository.organization_id):
+            return Response(
+                {"detail": "Only owners and admins can retry investigations.", "code": "forbidden"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             with transaction.atomic():
                 # Same gate as a new investigation: pause, allowlist, one active run per

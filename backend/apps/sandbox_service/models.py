@@ -46,6 +46,15 @@ class SandboxRunnerKey(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     last_used_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
+    # audit_1 H4: a bound key claims only this organization's runs; null = shared pool
+    # (stage 6A, the owner's repositories). Stage 6B needs every key bound.
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="sandbox_runner_keys",
+    )
 
     def __str__(self) -> str:
         state = "revoked" if self.revoked_at else "active"

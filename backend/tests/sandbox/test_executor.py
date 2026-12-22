@@ -93,7 +93,10 @@ def test_environment_is_minimal_and_has_no_credentials() -> None:
         "PIP_DISABLE_PIP_VERSION_CHECK",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONUNBUFFERED",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
     }
+    assert env["PYTEST_ADDOPTS"] == env["PYTEST_PLUGINS"] == ""  # repo can't add flags/plugins
     assert not any(
         word in str(env).upper()
         for word in ("TOKEN", "KEY", "SECRET", "PASSWORD", "GITHUB", "OPENAI")

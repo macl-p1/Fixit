@@ -178,18 +178,21 @@ class GitHubWebhookView(APIView):
         if not isinstance(payload, dict):
             return Response({"detail": "Invalid JSON."}, status=400)
 
-        try:
-            with transaction.atomic():
-                delivery = WebhookDelivery.objects.create(
-                    delivery_id=delivery_id,
-                    event=event,
-                    action=str(payload.get("action", ""))[:50],
-                )
-                outcome, queued = webhooks.handle(event, payload)
-                delivery.outcome = outcome[:200]
-                delivery.save(update_fields=["outcome"])
-        except IntegrityError:
-            return Response({"detail": "duplicate delivery"}, status=200)
+        with transaction.atomic():
+            # Only a repeated delivery ID is a duplicate. Any other error while handling rolls
+            # the whole delivery back and returns 500, so GitHub redelivers it (audit_1 L5).
+            try:
+                with transaction.atomic():
+                    delivery = WebhookDelivery.objects.create(
+                        delivery_id=delivery_id,
+                        event=event,
+                        action=str(payload.get("action", ""))[:50],
+                    )
+            except IntegrityError:
+                return Response({"detail": "duplicate delivery"}, status=200)
+            outcome, queued = webhooks.handle(event, payload)
+            delivery.outcome = outcome[:200]
+            delivery.save(update_fields=["outcome"])
         return Response(
             {"detail": outcome}, status=status.HTTP_202_ACCEPTED if queued else status.HTTP_200_OK
         )

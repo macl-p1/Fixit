@@ -51,6 +51,14 @@ _DENIED_PREFIXES = (
     "BUILDFIX_",
     "BASH_FUNC_",
     "DOCKER_",
+    # Test tooling: these change which tests run, which plugins load, or how results come out.
+    "PYTEST_",
+    "COV",
+    "SETUPTOOLS_",
+    "DISTUTILS_",
+    "TOX_",
+    "NOX_",
+    "HYPOTHESIS_",
 )
 
 

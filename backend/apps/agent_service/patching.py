@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from .redact import SECRET_FILE_NAMES
 from .workspace import Workspace
 
 GIT_TIMEOUT_SECONDS = 30
@@ -23,7 +24,13 @@ _SKIP_MARKERS = re.compile(
 )
 # Code that can rewrite pytest's own results (report outcomes, exit status) or load plugins
 # that do. Checked in every Python file the patch adds lines to: any module can be a plugin.
-_PYTEST_HOOK = re.compile(r"^\s*(?:async\s+)?def\s+pytest_\w+\s*\(|@(?:pytest\.)?hookimpl\b")
+_PYTEST_HOOK = re.compile(
+    r"^\s*(?:async\s+)?def\s+pytest_\w+\s*\(|\bhookimpl\b|"
+    r"[\"']pytest_\w*"  # a hook name built or registered at run time (audit_1 H2)
+)
+# Packaging metadata that registers a module as a pytest plugin once installed (audit_1 H2).
+_PLUGIN_ENTRY_POINT = re.compile(r"\bpytest11\b")
+_PACKAGING_FILES = {"pyproject.toml", "setup.cfg", "setup.py"}
 _PYTEST_PLUGINS = re.compile(r"\bpytest_plugins\b")
 _TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w*)\s*\(")
 _ASSERTION = re.compile(r"^\s*(?:assert\b|self\.assert\w+\(|pytest\.raises\()")
@@ -42,10 +49,7 @@ _SELECTION = re.compile(
     r"(?<![\w-])(?:-p|-x|-k|-m|-c|--maxfail|--exitfirst|--deselect|--ignore(?:-glob)?|"
     r"--co|--collect-only|--lf|--last-failed|--sw|--stepwise|--runxfail)(?![\w-])"
 )
-_SECRET_NAMES = re.compile(
-    r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.npmrc|\.pypirc|"
-    r"credentials(?:\..*)?|\.netrc)$"
-)
+_SECRET_NAMES = SECRET_FILE_NAMES
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
@@ -202,7 +206,12 @@ def _mode_problem(patch: str) -> str:
 
 
 def check_patch_rules(
-    patch: str, *, max_files: int = 5, max_lines: int = 200, allow_ci: bool = False
+    patch: str,
+    *,
+    max_files: int = 5,
+    max_lines: int = 200,
+    allow_ci: bool = False,
+    allow_workflows: bool = False,
 ) -> PatchCheck:
     if not patch.strip():
         return PatchCheck(False, "patch is empty")
@@ -257,6 +266,14 @@ def check_patch_rules(
             return _fail(result, f"path is outside the repository: {path}")
         if pure.parts[0] == ".github" and not allow_ci:
             return _fail(result, f"changes to CI configuration are not allowed: {path}")
+        if pure.parts[:2] == (".github", "workflows") and not allow_workflows:
+            # audit_1 H3: a pushed workflow change runs with the repository's secrets before
+            # anyone reviews the PR. Off unless BUILDFIX_ALLOW_WORKFLOW_CHANGES is set.
+            return _fail(
+                result,
+                f"changes to workflow files are not allowed: {path} (fix the code instead; "
+                "describe any needed CI change in the explanation)",
+            )
         if _SECRET_NAMES.match(pure.name):
             return _fail(result, f"changes to secret or key files are not allowed: {path}")
 
@@ -291,6 +308,18 @@ def check_patch_rules(
             return _fail(result, f"patch would stop tests from being collected or run ({path})")
         if name in _INI_FILES and _SELECTION.search(line):
             return _fail(result, f"patch changes pytest's test selection or execution ({path})")
+        if name in _PACKAGING_FILES and _PLUGIN_ENTRY_POINT.search(line):
+            return _fail(result, f"patch registers a pytest plugin entry point (pytest11) ({path})")
+
+    # pytest loads every conftest.py on its own, and code there can change any test's result in
+    # ways a line check can't see (audit_1 H2). BuildFix never changes them.
+    for path in files:
+        if PurePosixPath(path).name == "conftest.py":
+            return _fail(
+                result,
+                f"patch changes {path}; BuildFix doesn't change conftest.py files, which pytest "
+                "loads automatically and which can alter test results",
+            )
 
     if len(files) > max_files:
         return _fail(result, f"patch touches {len(files)} files (limit {max_files})")
@@ -411,8 +440,15 @@ def check_patch(
     max_files: int = 5,
     max_lines: int = 200,
     allow_ci: bool = False,
+    allow_workflows: bool = False,
 ) -> PatchCheck:
-    rules = check_patch_rules(patch, max_files=max_files, max_lines=max_lines, allow_ci=allow_ci)
+    rules = check_patch_rules(
+        patch,
+        max_files=max_files,
+        max_lines=max_lines,
+        allow_ci=allow_ci,
+        allow_workflows=allow_workflows,
+    )
     if not rules.ok:
         return rules
     applied = git_apply_check(workspace, patch)

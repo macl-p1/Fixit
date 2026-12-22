@@ -27,11 +27,14 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def create_runner_key(name: str) -> tuple[SandboxRunnerKey, str]:
-    """A new runner key. The returned ``<key_id>.<secret>`` is shown once and never stored."""
+def create_runner_key(name: str, organization: Any = None) -> tuple[SandboxRunnerKey, str]:
+    """A new runner key. The returned ``<key_id>.<secret>`` is shown once and never stored.
+    With ``organization``, the key claims only that organization's runs (audit_1 H4)."""
     key_id = secrets.token_hex(8)
     secret = secrets.token_urlsafe(32)  # 256 bits
-    row = SandboxRunnerKey.objects.create(name=name, key_id=key_id, secret_hash=_hash(secret))
+    row = SandboxRunnerKey.objects.create(
+        name=name, key_id=key_id, secret_hash=_hash(secret), organization=organization
+    )
     return row, f"{key_id}.{secret}"
 
 

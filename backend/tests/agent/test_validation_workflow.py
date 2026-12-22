@@ -526,6 +526,7 @@ CI_ENV_PATCH = GOOD.patch + (
 )
 
 
+@override_settings(BUILDFIX_ALLOW_WORKFLOW_CHANGES=True)
 def test_ci_env_reaches_the_sandbox_from_each_side_of_the_patch(
     investigation: Investigation,
 ) -> None:
@@ -571,3 +572,110 @@ def test_repo_without_workflow_env_gives_the_sandbox_none(
         InlineSandbox(executor),
     )
     assert [job.env for job in executor.jobs] == [{}, {}]
+
+
+def test_workflow_changes_are_refused_by_default(investigation: Investigation) -> None:
+    """audit_1 H3: with BUILDFIX_ALLOW_WORKFLOW_CHANGES off (the default), a patch that edits
+    the workflow is rejected before the sandbox and the agent retries with a code-only fix."""
+    github = FakeGitHub(
+        logs={2: LOG},
+        tarball=make_tarball({**SHOP_REPO, ".github/workflows/ci.yml": CI_WORKFLOW}),
+    )
+    root = ROOT.model_copy(
+        update={"affected_files": ["src/shop/cart.py", ".github/workflows/ci.yml"]}
+    )
+    with_ci = GOOD.model_copy(
+        update={
+            "patch": CI_ENV_PATCH,
+            "files_changed": ["src/shop/cart.py", ".github/workflows/ci.yml"],
+        }
+    )
+    executor = ScriptedExecutor(baseline=FAIL, patched=[PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, root, with_ci, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    fixes = list(ProposedFix.objects.filter(investigation=investigation).order_by("pk"))
+    assert fixes[0].validation_status == ValidationStatus.REJECTED
+    assert "workflow" in fixes[0].validation_output
+    assert fixes[-1].validation_status == ValidationStatus.PASSED
+    assert ".github" not in fixes[-1].patch
+
+
+# -- audit_1 L6: stop early when the target fails the same way whatever the patch -------------------
+
+STALE_OK = GOOD.model_copy(update={"explanation": "Drop the + 1 (second try)."})
+
+ENV_FAIL = result(
+    1,
+    [
+        {
+            "node_id": TARGET,
+            "outcome": "failed",
+            "classname": "",
+            "duration": 0.01,
+            "failure": {"kind": "call", "exception": "KeyError"},
+        }
+    ],
+)
+OTHER_FAIL = result(
+    1,
+    [
+        {
+            "node_id": TARGET,
+            "outcome": "failed",
+            "classname": "",
+            "duration": 0.01,
+            "failure": {"kind": "call", "exception": "AssertionError"},
+        }
+    ],
+)
+
+
+def test_identical_failure_across_attempts_stops_as_environment_dependent(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=ENV_FAIL, patched=[ENV_FAIL, ENV_FAIL, PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert investigation.status == S.UNABLE_TO_FIX
+    assert "same way" in investigation.status_reason
+    assert "environment" in investigation.status_reason
+    patched_runs = SandboxRun.objects.filter(investigation=investigation, kind=RunKind.PATCHED)
+    assert patched_runs.count() == 2  # attempt 3 was not spent
+
+
+def test_a_failure_that_changes_keeps_retrying(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=ENV_FAIL, patched=[ENV_FAIL, OTHER_FAIL, PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert investigation.status == S.COMPLETED
+    assert SandboxRun.objects.filter(investigation=investigation, kind=RunKind.PATCHED).count() == 3
+
+
+def test_failures_without_an_exception_type_never_stop_early(
+    investigation: Investigation, github: FakeGitHub
+) -> None:
+    executor = ScriptedExecutor(baseline=FAIL, patched=[FAIL, FAIL, PASS])
+    run(
+        investigation,
+        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD]),
+        github,
+        InlineSandbox(executor),
+    )
+    investigation.refresh_from_db()
+    assert investigation.status == S.COMPLETED
