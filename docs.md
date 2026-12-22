@@ -1005,3 +1005,11 @@ No new dependency. Tests: 13 backend (`test_openrouter.py`), 4 frontend. Backend
 ## OpenRouter: waiting out rate limits (2026-12-22)
 
 Free OpenRouter models answer 429 ("Provider returned error") often. For runs paid by an OpenRouter key, `OpenAIClient` now waits and retries: what `Retry-After` asks (at most 120 s), or 15 s, 30 s, 60 s, then 90 s, within one budget for the whole run (`OPENROUTER_RATE_LIMIT_WAIT_SECONDS`, default 300; keep it well under `AGENT_TIMEOUT_SECONDS`). An `insufficient_quota` 429 is never waited on; OpenAI keys are unchanged. API errors now name the provider ("OpenRouter API error 429"). Tests: 5 client tests (growing pauses, Retry-After honoured and capped, shared budget then failure, no wait for exhausted credit, none for OpenAI) and the run wiring. Field test: GLM 5.3 free completed a run with the waits (S7 run 9).
+
+## Patch attempts: no early stop, full history (2026-12-22)
+
+The owner's decision after S7 run 9 on GLM 5.3:
+- **Early stop removed.** The audit L6 early stop (`validate._stuck`) ended a run as "environment-dependent" when the same test failed with the same exception type twice. On GLM it fired on two *different* wrong assertions and stopped a fixable run. Every run now uses all `BUILDFIX_MAX_PATCH_ATTEMPTS` (3) attempts, and never more.
+- **Every earlier attempt's errors go to the next attempt.** State `feedback_history` collects each attempt's refusal reason, apply error, or validation problem plus sandbox output. `nodes/patch.previous_attempts` renders them oldest first in one `<previous_attempts>` block (each entry ≤ 8,000 characters, ≤ 24,000 in total, oldest dropped first).
+
+Tests: all 3 attempts used and no 4th; attempt 3 sees attempt 1's refusal and attempt 2's sandbox log, in order. The early-stop tests were removed. Backend 1564 passed on PostgreSQL 16, 1560 on SQLite.

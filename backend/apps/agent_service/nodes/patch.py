@@ -39,7 +39,9 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         blocks.append(file_block(path, content))
         total += len(content)
 
-    feedback = state.get("patch_feedback", "")
+    feedback = previous_attempts(
+        list(state.get("feedback_history", [])), state.get("patch_feedback", "")
+    )
     # Once a workflow/conftest change was refused in this run, every later attempt is reminded,
     # also after a sandbox failure (field test S7).
     if feedback and state.get("environment_refused") and ENVIRONMENT_GUIDANCE not in feedback:
@@ -47,7 +49,7 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     user = render(
         "generate_patch_user",
         root_cause=as_json(root),
-        feedback=untrusted("previous_attempt", feedback) if feedback else "",
+        feedback=untrusted("previous_attempts", feedback) if feedback else "",
         files="\n\n".join(dict.fromkeys(blocks)) or "(no files)",
     )
     try:
@@ -125,7 +127,27 @@ def generate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
             f"Your previous patch (attempt {attempt}) was not usable: {check.reason}\n\n"
             f"{guidance}Previous patch:\n{patch_text[:8000]}"
         )
+        update["feedback_history"] = [
+            *state.get("feedback_history", []),
+            update["patch_feedback"],
+        ]
     return update
+
+
+MAX_FEEDBACK_ENTRY_CHARS = 8_000
+MAX_FEEDBACK_CHARS = 24_000
+
+
+def previous_attempts(history: list[str], latest: str) -> str:
+    """Every earlier attempt's problem and log, oldest first, for the next attempt (owner's
+    decision, 2026-12-22). Each entry is capped; if they don't all fit, the oldest go first."""
+    entries = [e for e in history if e] or ([latest] if latest else [])
+    capped = [
+        e if len(e) <= MAX_FEEDBACK_ENTRY_CHARS else e[:MAX_FEEDBACK_ENTRY_CHARS] for e in entries
+    ]
+    while len(capped) > 1 and sum(len(e) for e in capped) > MAX_FEEDBACK_CHARS:
+        capped.pop(0)
+    return "\n\n----- next attempt -----\n\n".join(capped)
 
 
 ENVIRONMENT_GUIDANCE = (

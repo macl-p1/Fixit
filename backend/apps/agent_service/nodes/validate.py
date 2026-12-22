@@ -21,7 +21,7 @@ from apps.sandbox_service.services import write_archive
 
 from ..patching import git_apply
 from ..redact import redact
-from ..validation_policy import evaluate, fingerprints
+from ..validation_policy import evaluate
 from .base import NodeContext
 
 VALIDATED_REASON = "Validated: the check passes in the sandbox."
@@ -47,7 +47,9 @@ def _fix(ctx: NodeContext) -> ProposedFix:
     )
 
 
-def _retry_or_give_up(ctx: NodeContext, problem: str, feedback: str) -> dict[str, Any]:
+def _retry_or_give_up(
+    ctx: NodeContext, problem: str, feedback: str, history: list[str] | None = None
+) -> dict[str, Any]:
     if _attempt(ctx) >= max_patch_attempts():
         return {
             "final_status": S.UNABLE_TO_FIX,
@@ -56,7 +58,12 @@ def _retry_or_give_up(ctx: NodeContext, problem: str, feedback: str) -> dict[str
                 f"Last problem: {problem}"
             )[:500],
         }
-    return {"validation_output": problem, "patch_feedback": feedback}
+    return {
+        "validation_output": problem,
+        "patch_feedback": feedback,
+        # Every attempt's problem and log goes to the next attempt, not only the last one.
+        "feedback_history": [*(history or []), feedback],
+    }
 
 
 def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
@@ -80,6 +87,7 @@ def apply_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
                 ctx,
                 applied.reason,
                 f"Your previous patch (attempt {attempt}) did not apply: {applied.reason}",
+                list(state.get("feedback_history", [])),
             )
         archives = {
             "patched": write_archive(
@@ -182,41 +190,6 @@ def validate_patch(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     return {"sandbox_runs": {kind: run.pk for kind, run in runs.items()}}
 
 
-ENVIRONMENT_DEPENDENT = (
-    "The failing tests fail the same way without a patch and with each of the last two "
-    "patches, so the cause is likely in the environment (for example a setting or service CI "
-    "provides), not in code BuildFix can change."
-)
-
-
-def _stuck(ctx: NodeContext, patched: SandboxRun) -> bool:
-    """audit_1 L6: from attempt 2, the same tests fail in exactly the same way (outcome,
-    failure kind, exception) in the baseline, the previous attempt and this one."""
-    attempt = _attempt(ctx)
-    baseline = _baseline(ctx)
-    if attempt < 2 or baseline is None:
-        return False
-    previous = SandboxRun.objects.filter(
-        investigation=ctx.investigation,
-        run_number=ctx.investigation.run_number,
-        attempt_number=attempt - 1,
-        kind=RunKind.PATCHED,
-    ).first()
-    if previous is None:
-        return False
-    runs = (baseline, previous, patched)
-    if any(r.report_status != "ok" or r.test_results is None for r in runs):
-        return False
-    now = fingerprints(patched)
-    if any(exc in ("", "unknown") for _, _, exc in now.values()):
-        return False  # without the exception type "the same way" can't be shown
-    return (
-        bool(now)
-        and now == fingerprints(previous)
-        and all(fingerprints(baseline).get(node) == print_ for node, print_ in now.items())
-    )
-
-
 def evaluate_validation(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
     attempt = _attempt(ctx)
     runs = _runs(ctx)
@@ -283,12 +256,11 @@ def evaluate_validation(state: AgentState, ctx: NodeContext) -> dict[str, Any]:
         return {"validated": True, "status_reason": reason}
 
     ctx.summary = f"attempt {attempt}: {verdict.status}: {verdict.problem[:200]}"
-    if verdict.status == ValidationStatus.FAILED and _stuck(ctx, patched):
-        return {"final_status": S.UNABLE_TO_FIX, "status_reason": ENVIRONMENT_DEPENDENT}
     tail = patched.output_tail[-FEEDBACK_CHARS:]
     return _retry_or_give_up(
         ctx,
         verdict.problem,
         f"Your previous patch (attempt {attempt}) applied, but it was not accepted: "
         f"{verdict.problem}.\n\nSandbox output:\n{tail}",
+        list(state.get("feedback_history", [])),
     )

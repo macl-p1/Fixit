@@ -604,7 +604,7 @@ def test_workflow_changes_are_refused_by_default(investigation: Investigation) -
     assert ".github" not in fixes[-1].patch
 
 
-# -- audit_1 L6: stop early when the target fails the same way whatever the patch -------------------
+# -- attempts: no early stop, every earlier attempt's errors in the next prompt -----------------------
 
 STALE_OK = GOOD.model_copy(update={"explanation": "Drop the + 1 (second try)."})
 
@@ -620,65 +620,42 @@ ENV_FAIL = result(
         }
     ],
 )
-OTHER_FAIL = result(
-    1,
-    [
-        {
-            "node_id": TARGET,
-            "outcome": "failed",
-            "classname": "",
-            "duration": 0.01,
-            "failure": {"kind": "call", "exception": "AssertionError"},
-        }
-    ],
-)
 
 
-def test_identical_failure_across_attempts_stops_as_environment_dependent(
+def test_identical_failures_use_all_three_attempts_and_never_a_fourth(
     investigation: Investigation, github: FakeGitHub
 ) -> None:
-    executor = ScriptedExecutor(baseline=ENV_FAIL, patched=[ENV_FAIL, ENV_FAIL, PASS])
-    run(
-        investigation,
-        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD]),
-        github,
-        InlineSandbox(executor),
-    )
+    """The early stop is gone (owner's decision, 2026-12-22): a test that fails the same way
+    after every patch still gets all 3 attempts, then the run ends."""
+    executor = ScriptedExecutor(baseline=ENV_FAIL, patched=[ENV_FAIL, ENV_FAIL, ENV_FAIL])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD])
+    run(investigation, llm, github, InlineSandbox(executor))
     investigation.refresh_from_db()
     assert investigation.status == S.UNABLE_TO_FIX
-    assert "same way" in investigation.status_reason
-    assert "environment" in investigation.status_reason
-    patched_runs = SandboxRun.objects.filter(investigation=investigation, kind=RunKind.PATCHED)
-    assert patched_runs.count() == 2  # attempt 3 was not spent
+    assert investigation.status_reason.startswith("All 3 patch attempts failed validation")
+    patched = SandboxRun.objects.filter(investigation=investigation, kind=RunKind.PATCHED)
+    assert patched.count() == 3
+    assert len([c for c in llm.calls if c.schema.__name__ == "PatchProposal"]) == 3
 
 
-def test_a_failure_that_changes_keeps_retrying(
+def test_each_attempt_sees_every_earlier_attempts_errors(
     investigation: Investigation, github: FakeGitHub
 ) -> None:
-    executor = ScriptedExecutor(baseline=ENV_FAIL, patched=[ENV_FAIL, OTHER_FAIL, PASS])
-    run(
-        investigation,
-        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD]),
-        github,
-        InlineSandbox(executor),
-    )
-    investigation.refresh_from_db()
-    assert investigation.status == S.COMPLETED
-    assert SandboxRun.objects.filter(investigation=investigation, kind=RunKind.PATCHED).count() == 3
+    """Attempt 3 gets attempt 1's refusal and attempt 2's sandbox output, not only the last."""
+    from tests.agent.test_workflow import CI_CHANGE
 
-
-def test_failures_without_an_exception_type_never_stop_early(
-    investigation: Investigation, github: FakeGitHub
-) -> None:
-    executor = ScriptedExecutor(baseline=FAIL, patched=[FAIL, FAIL, PASS])
-    run(
-        investigation,
-        FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, GOOD, STALE_OK, GOOD]),
-        github,
-        InlineSandbox(executor),
-    )
-    investigation.refresh_from_db()
-    assert investigation.status == S.COMPLETED
+    second = result(1, outcomes_for(target="failed"))
+    second.output = "E   AssertionError: SECOND-ATTEMPT-MARKER"
+    executor = ScriptedExecutor(baseline=FAIL, patched=[second, PASS])
+    llm = FakeLLMClient([ANALYSIS, CONTEXT_STEP, ROOT, CI_CHANGE, GOOD, STALE_OK])
+    run(investigation, llm, github, InlineSandbox(executor))
+    calls = [c for c in llm.calls if c.schema.__name__ == "PatchProposal"]
+    assert len(calls) == 3
+    third = calls[2].user
+    assert "attempt 1" in third and "not allowed" in third  # attempt 1: refused by the rules
+    assert "attempt 2" in third and "SECOND-ATTEMPT-MARKER" in third  # attempt 2: sandbox log
+    assert third.index("attempt 1") < third.index("attempt 2")
+    assert "SECOND-ATTEMPT-MARKER" not in calls[1].user  # nothing from the future
 
 
 def test_environment_guidance_stays_for_every_later_attempt(

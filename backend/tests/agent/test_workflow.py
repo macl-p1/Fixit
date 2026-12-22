@@ -347,7 +347,7 @@ def test_bad_patches_are_retried_with_feedback(
         "validating",
     ]
     second_prompt = llm.calls[4].user
-    assert "<previous_attempt>" in second_prompt and "does not apply" in second_prompt
+    assert "<previous_attempts>" in second_prompt and "does not apply" in second_prompt
 
 
 def test_three_bad_patches_end_as_unable_to_fix(

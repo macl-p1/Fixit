@@ -27,7 +27,7 @@ The core controls hold up well: the sandbox containment, the runner job API, the
 | L3 | Per-email login lockout lets anyone lock a known user out | Low | ✅ fixed |
 | L4 | A non-redirected GitHub download is read fully into memory before the size cap | Low | ✅ fixed |
 | L5 | A database conflict inside webhook handling is reported as "duplicate delivery" | Low (bug) | ✅ fixed |
-| L6 | The diagnosis can claim failures that only an environment change fixes, wasting paid attempts | Low (quality) | ✅ fixed |
+| L6 | The diagnosis can claim failures that only an environment change fixes, wasting paid attempts | Low (quality) | ↩ fix reverted (owner's decision, 2026-12-22) |
 
 ---
 
@@ -160,6 +160,8 @@ These are reported, not refused, since legitimate fixes sometimes need them; the
 **L6. Environment-only failures waste attempts.** Investigation 2 (buildfix-demo) claimed a test that only an environment variable could fix and spent 7 paid runs. The CI env pass-through helps, but the diagnosis still has no notion of "not fixable in code". *Fix:* when a claimed target fails the same way in the baseline and in every attempt, stop early as `unable_to_fix` with "environment-dependent" instead of using all three attempts.
 
 **✅ Fixed:** from attempt 2, if the same tests fail with the same outcome, failure kind and exception type in the baseline, the previous attempt and this one, the run stops as `unable_to_fix` with an "environment-dependent" reason instead of spending attempt 3. It never fires when the exception type is unknown. Tests: identical failures stop after 2 attempts; a failure that changes keeps retrying and succeeds; failures without an exception type never stop early.
+
+**Update 2026-12-22: reverted.** In the field test (S7 on GLM 5.3) the early stop fired on a repeated *code* mistake (two different wrong assertions, same exception type) and called it environment-dependent, ending a run that a third attempt might have fixed. At the owner's request the early stop is removed: every run uses all 3 attempts, and each attempt now sees every earlier attempt's errors.
 
 ---
 
